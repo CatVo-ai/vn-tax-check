@@ -1,3 +1,4 @@
+import re
 from bs4 import BeautifulSoup
 
 from app.services.captcha_session import EphemeralCaptchaSession
@@ -18,35 +19,47 @@ class UpstreamPortalError(Exception):
     """Raised when the upstream GDT portal fails to respond during lookup."""
 
 
-# Exact error messages returned by mstcn.jsp ONLY when CAPTCHA is wrong
+_ALERT_RE = re.compile(r"alert\s*\(\s*['\"]([^'\"]+)['\"]\s*\)")
+
 _WRONG_CAPTCHA_PHRASES = (
     "VUI LONG NHAP DUNG MA XAC NHAN",
     "MA XAC NHAN KHONG DUNG",
     "SAI MA XAC NHAN",
+    "CAPTCHA KHONG DUNG",
 )
 
 _MISSING_MST_PHRASES = (
     "VUI LONG NHAP MA SO THUE",
-    "NHAP MA SO THUE",
+    "BAO LOI MA SO THUE",
     "MA SO THUE KHONG DUOC DE TRONG",
+    "PHAI NHAP MA SO THUE",
 )
 
 
 def _parse_gdt_mst_table(
     html: str,
-    query_name: str,
-    province_code: str | None,
+    query_name: str = "",
+    province_code: str | None = None,
 ) -> tuple[list[dict], str]:
+    """
+    Parse response HTML from tracuunnt.gdt.gov.vn/tcnnt/mstcn.jsp.
+    Removes `<form>` first so static form labels ('Mã số thuế*', 'Mã xác nhận*')
+    never trigger false-positive errors.
+    """
     soup = BeautifulSoup(html, "lxml")
 
-    # Check dedicated error elements inside css-panes first so static form labels don't trigger false positives
-    panes = soup.find("div", class_="css-panes") or soup
-    panes_ascii = to_ascii_vn(panes.get_text(" ", strip=True))
+    # Capture any JS alert('...') messages emitted by mstcn.jsp
+    alerts = _ALERT_RE.findall(html)
+    alert_text = " ".join(alerts).strip()
 
+    panes = soup.find("div", id="module3Content") or soup.find("div", class_="css-panes") or soup
+
+    # Locate result table BEFORE decomposing forms (result table is outside myform, but safe first)
     table = panes.find("table", class_="ta_border")
     if table is None:
         for candidate in panes.find_all("table"):
-            if "search_form" in (candidate.get("class") or []):
+            classes = candidate.get("class") or []
+            if "search_form" in classes:
                 continue
             header_ascii = to_ascii_vn(candidate.get_text(" ", strip=True))
             if "MA SO THUE" in header_ascii and "CO QUAN THUE" in header_ascii:
@@ -54,22 +67,43 @@ def _parse_gdt_mst_table(
                 break
 
     if table is None:
+        # Remove static search form & tab navigation so only GDT's dynamic response message remains
+        panes_clone = BeautifulSoup(str(panes), "lxml")
+        for form_el in panes_clone.find_all("form"):
+            form_el.decompose()
+        for ul_el in panes_clone.find_all("ul", class_="css-tabs"):
+            ul_el.decompose()
+        for script_el in panes_clone.find_all(["script", "style"]):
+            script_el.decompose()
+
+        dynamic_msg = " ".join(
+            part for part in [alert_text, panes_clone.get_text(" ", strip=True)] if part
+        ).strip()
+        dynamic_ascii = to_ascii_vn(dynamic_msg)
+
         for phrase in _WRONG_CAPTCHA_PHRASES:
-            if phrase in panes_ascii:
+            if phrase in dynamic_ascii:
                 raise CaptchaVerificationError(
-                    "Mã xác nhận chưa đúng (lưu ý gõ đúng chữ thường và chữ số như hình). Hệ thống đã đổi mã mới để cô/chú nhập lại."
+                    "Mã xác nhận chưa đúng (lưu ý gõ đúng chữ thường và chữ số như hình). Hệ thống đã tải mã mới để cô/chú nhập lại."
                 )
+
         for phrase in _MISSING_MST_PHRASES:
-            if phrase in panes_ascii:
+            if phrase in dynamic_ascii:
                 return (
                     [],
-                    "Theo quy định mới của Cục Thuế (Thông tư 86/2024/TT-BTC), cổng tra cứu MST yêu cầu phải có Mã số thuế 10 số hoặc CCCD 12 số (không còn cho tìm MST chỉ bằng Họ tên hoặc CMND 9 số cũ). Cô/chú hãy kéo xuống Bước 3 ngay bên dưới để tra trực tiếp danh sách Xuất cảnh bằng CMND 9 số cũ / Hộ chiếu / Tỉnh thành!",
+                    "Cổng tra cứu MST của Cục Thuế (tracuunnt.gdt.gov.vn) hiện đã khóa tra cứu chỉ bằng CMND 9 số cũ (bắt buộc nhập Mã số thuế hoặc Số định danh CCCD 12 số theo Thông tư 86/2024/TT-BTC). Tuy nhiên, cô/chú VẪN DÙNG ĐƯỢC số CMND 9 số này ở Bước 3 ngay bên dưới để kiểm tra trực tiếp danh sách Tạm hoãn xuất cảnh!",
                 )
-        return [], ""
+
+        if "KHONG TIM THAY" in dynamic_ascii or not dynamic_ascii:
+            return (
+                [],
+                "Cục Thuế phản hồi: Không tìm thấy Mã số thuế cá nhân nào gắn với số CMND/CCCD này trên hệ thống điện tử (hoặc cổng yêu cầu tra theo CCCD 12 số mới).",
+            )
+
+        return [], f"Phản hồi từ cổng Cục Thuế: {dynamic_msg[:240]}"
 
     records: list[dict] = []
-    rows = table.find_all("tr")
-    for row in rows:
+    for row in table.find_all("tr"):
         cells = [td.get_text(" ", strip=True) for td in row.find_all("td")]
         if len(cells) < 4:
             continue
@@ -123,13 +157,13 @@ def _build_demo_records(
     province_code: str | None,
     old_id: str | None,
 ) -> list[dict]:
-    display_name = normalize_vn_name(full_name) or "NGUYỄN VĂN AN"
+    display_name = normalize_vn_name(full_name) or "NGUYỄN VĂN MINH"
     prov_label = get_province_label(province_code) or "TP. Hồ Chí Minh"
     clean_id = sanitize_id_number(old_id)
     masked_id = (
         f"{'*' * max(0, len(clean_id) - 4)}{clean_id[-4:]}"
         if len(clean_id) >= 4
-        else "*****4829"
+        else "*****9517"
     )
 
     return [
@@ -139,7 +173,7 @@ def _build_demo_records(
             "tax_office": f"Cục Thuế {prov_label.split('(')[0].strip()}",
             "id_masked": masked_id,
             "updated_at": "15/08/2019",
-            "status": "NNT đang hoạt động (đã được cấp GCN ĐKT) — [MÔ PHỎNG]",
+            "status": "NNT đang hoạt động — [MÔ PHỎNG]",
             "province_matched": True,
             "match_score": 100,
             "is_demo": True,
@@ -147,52 +181,55 @@ def _build_demo_records(
     ]
 
 
-async def lookup_mst_records(
+async def lookup_mst_by_cmnd(
     session: EphemeralCaptchaSession,
-    full_name: str,
+    cmnd_or_cccd: str,
     captcha_code: str,
+    full_name: str = "",
     province_code: str | None = None,
-    old_id: str | None = None,
+    use_cccd_as_mst: bool = False,
 ) -> tuple[list[dict], str]:
     """
-    Flow A: Submit human-entered CAPTCHA (preserving exact case!) + identity info to mstcn.jsp.
-    Under Circular 86/2024/TT-BTC, 10-digit MST or 12-digit CCCD is also passed into `mst`.
+    Retrieve Personal Tax ID (MST) from 9-digit CMND or 12-digit CCCD via
+    tracuunnt.gdt.gov.vn/tcnnt/mstcn.jsp using human-entered CAPTCHA.
     """
     cleaned_captcha = (captcha_code or "").strip()
     if not cleaned_captcha:
         await session.aclose()
         raise CaptchaVerificationError("Cô/chú vui lòng nhập mã xác nhận hiển thị trong ảnh.")
 
+    digits_id = sanitize_id_number(cmnd_or_cccd)
+    if len(digits_id) not in (9, 12):
+        await session.aclose()
+        raise ValueError("Số CMND cần đúng 9 chữ số hoặc CCCD đúng 12 chữ số.")
+
     try:
         if session.mode == "DEMO":
-            if cleaned_captcha.upper() != session.demo_expected_code.upper():
+            if cleaned_captcha.lower() != session.demo_expected_code.lower():
                 raise CaptchaVerificationError(
                     "Mã xác nhận mô phỏng chưa khớp. Hệ thống đã tạo mã mới để cô/chú nhập lại."
                 )
-            return _build_demo_records(full_name, province_code, old_id), ""
+            return _build_demo_records(full_name, province_code, digits_id), ""
 
         if session.client is None:
             raise CaptchaVerificationError(
-                "Phiên mã xác nhận đã hết hạn sau 3 phút. Vui lòng nhập mã xác nhận mới."
+                "Phiên mã xác nhận đã hết hạn. Vui lòng nhập mã xác nhận mới."
             )
 
         clean_name = normalize_vn_name(full_name)
-        digits_id = sanitize_id_number(old_id)
         province_hint = get_province_label(province_code).split("(")[0].strip()
 
-        # On mstcn.jsp (2025/2026), 10-digit MST or 12-digit personal ID (CCCD) goes in `mst`
-        mst_field = digits_id if len(digits_id) in (10, 12) else ""
-        cmt_field = digits_id if len(digits_id) in (9, 12) else ""
-
+        # Submit `cmt` (for 9-digit CMND or 12-digit CCCD linked to 10-digit MST),
+        # or `mst` when explicitly querying 12-digit personal identification tax code (Circular 86)
         payload = dict(session.hidden_fields)
         payload.update(
             {
                 "cm": payload.get("cm", "cm"),
-                "mst": mst_field,
+                "mst": digits_id if (use_cccd_as_mst and len(digits_id) == 12) else "",
                 "fullname": clean_name,
                 "address": province_hint,
-                "cmt": cmt_field,
-                "captcha": cleaned_captcha,  # Preserve exact lowercase/uppercase!
+                "cmt": "" if (use_cccd_as_mst and len(digits_id) == 12) else digits_id,
+                "captcha": cleaned_captcha,
             }
         )
 
@@ -220,3 +257,26 @@ async def lookup_mst_records(
         ) from exc
     finally:
         await session.aclose()
+
+
+async def lookup_mst_records(
+    session: EphemeralCaptchaSession,
+    full_name: str,
+    captcha_code: str,
+    province_code: str | None = None,
+    old_id: str | None = None,
+) -> tuple[list[dict], str]:
+    digits_id = sanitize_id_number(old_id)
+    if len(digits_id) in (9, 12):
+        return await lookup_mst_by_cmnd(
+            session=session,
+            cmnd_or_cccd=digits_id,
+            captcha_code=captcha_code,
+            full_name=full_name,
+            province_code=province_code,
+        )
+    await session.aclose()
+    return (
+        [],
+        "Để tìm Mã số thuế cá nhân trên cổng Cục Thuế, cần nhập Số CMND (9 số) hoặc CCCD (12 số).",
+    )

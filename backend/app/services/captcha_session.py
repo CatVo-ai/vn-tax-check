@@ -297,6 +297,15 @@ async def create_human_captcha_session(demo: bool = False) -> dict:
                 await client.aclose()
                 continue
 
+            def _keep_scouter(resp: httpx.Response) -> None:
+                host = resp.url.host or "tracuunnt.gdt.gov.vn"
+                for sc in resp.headers.get_list("set-cookie"):
+                    first = sc.split(";", 1)[0].strip()
+                    if first.startswith("SCOUTER=") and "=" in first:
+                        _, val = first.split("=", 1)
+                        client.cookies.set("SCOUTER", val.strip(), domain=host, path="/")
+
+            _keep_scouter(page_resp)
             resolved_url = str(page_resp.url)
             form_action, hidden_fields, captcha_url = _extract_form_and_captcha_url(
                 page_resp.text, resolved_url
@@ -309,6 +318,7 @@ async def create_human_captcha_session(demo: bool = False) -> dict:
                     "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
                 },
             )
+            _keep_scouter(img_resp)
             content_type = (img_resp.headers.get("content-type") or "image/png").split(";")[0].strip()
             if img_resp.status_code >= 400 or not content_type.startswith("image/") or len(img_resp.content) < 64:
                 last_error = "Không tải được ảnh mã xác nhận từ cổng Thuế"

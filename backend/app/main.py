@@ -25,6 +25,7 @@ from app.services.exit_ban_lookup import (
 from app.services.mst_lookup import (
     CaptchaVerificationError,
     UpstreamPortalError,
+    lookup_mst_by_cmnd,
     lookup_mst_records,
 )
 from app.utils.vn_text import (
@@ -155,11 +156,28 @@ class DirectExitLookupRequest(BaseModel):
         return self
 
 
+class MstByCmndRequest(BaseModel):
+    session_id: str = Field(..., min_length=8, max_length=64)
+    cmnd_or_cccd: str = Field(..., min_length=9, max_length=20)
+    captcha_code: str = Field(..., min_length=1, max_length=12)
+    full_name: str | None = Field(default="", max_length=120)
+    province_code: str | None = Field(default="", max_length=12)
+    use_cccd_as_mst: bool = Field(default=False)
+
+    @field_validator("cmnd_or_cccd")
+    @classmethod
+    def validate_cmnd(cls, value: str) -> str:
+        digits = sanitize_id_number(value)
+        if len(digits) not in (9, 12):
+            raise ValueError("Số CMND cần gồm đúng 9 chữ số hoặc CCCD gồm đúng 12 chữ số.")
+        return digits
+
+
 @app.get("/api/health")
 async def health_check() -> dict:
     return {
         "status": "ok",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "privacy_policy": "zero-retention",
         "database": "none",
         "captcha_mode": "human-in-the-loop",
@@ -181,6 +199,69 @@ async def get_captcha_challenge(
 ) -> dict:
     del request
     return await create_human_captcha_session(demo=demo)
+
+
+@app.post("/api/mst-by-cmnd")
+@limiter.limit(settings.lookup_rate_limit)
+async def perform_mst_by_cmnd_lookup(
+    request: Request,
+    body: MstByCmndRequest,
+) -> JSONResponse:
+    """Retrieve Personal Tax ID (MST) from 9-digit CMND or 12-digit CCCD via mstcn.jsp."""
+    del request
+    session = await session_store.pop_session(body.session_id)
+    if session is None:
+        fresh = await create_human_captcha_session(demo=False)
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": "SESSION_EXPIRED",
+                "message": "Mã xác nhận tìm MST đã hết hạn (5 phút) hoặc đã được sử dụng. Hệ thống đã tải mã mới.",
+                "fresh_captcha": fresh,
+            },
+        )
+
+    is_demo_mode = session.mode == "DEMO"
+    try:
+        records, portal_note = await lookup_mst_by_cmnd(
+            session=session,
+            cmnd_or_cccd=body.cmnd_or_cccd,
+            captcha_code=body.captcha_code,
+            full_name=body.full_name or "",
+            province_code=body.province_code,
+            use_cccd_as_mst=body.use_cccd_as_mst,
+        )
+        fresh = await create_human_captcha_session(demo=is_demo_mode)
+        return JSONResponse(
+            status_code=200,
+            content={
+                "is_demo": is_demo_mode,
+                "mst_count": len(records),
+                "mst_records": records,
+                "portal_note": portal_note,
+                "fresh_captcha": fresh,
+            },
+        )
+    except CaptchaVerificationError as exc:
+        fresh = await create_human_captcha_session(demo=is_demo_mode)
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": "INVALID_CAPTCHA",
+                "message": str(exc),
+                "fresh_captcha": fresh,
+            },
+        )
+    except UpstreamPortalError as exc:
+        return JSONResponse(
+            status_code=502,
+            content={
+                "code": "UPSTREAM_UNAVAILABLE",
+                "message": str(exc),
+            },
+        )
+    finally:
+        await session.aclose()
 
 
 @app.get("/api/exit-captcha")

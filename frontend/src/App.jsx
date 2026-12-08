@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Eraser, ExternalLink, Server, Shield, Type } from 'lucide-react'
 import AuthorizationModal from './components/AuthorizationModal'
 import DocScanner from './components/DocScanner'
+import MstFinderCard from './components/MstFinderCard'
 import ResultCard from './components/ResultCard'
 import SearchForm from './components/SearchForm'
 import { getProvinceNameByCode } from './data/provinces'
@@ -158,6 +159,7 @@ export default function App() {
   const [customApiInput, setCustomApiInput] = useState(apiBase)
   const [showServerSetup, setShowServerSetup] = useState(false)
   const [backendConnected, setBackendConnected] = useState(false)
+  const [apiVersion, setApiVersion] = useState('')
 
   const [extraLargeText, setExtraLargeText] = useState(false)
   const [demoMode, setDemoMode] = useState(false)
@@ -197,10 +199,14 @@ export default function App() {
     }
 
     try {
-      const resp = await fetch(`${overrideBase}/api/exit-captcha`, {
-        method: 'GET',
-        cache: 'no-store',
-      })
+      const [resp, healthResp] = await Promise.all([
+        fetch(`${overrideBase}/api/exit-captcha`, { method: 'GET', cache: 'no-store' }),
+        fetch(`${overrideBase}/api/health`, { method: 'GET', cache: 'no-store' }).catch(() => null),
+      ])
+      if (healthResp && healthResp.ok) {
+        const hData = await healthResp.json().catch(() => null)
+        if (hData?.version) setApiVersion(hData.version)
+      }
       const contentType = resp.headers.get('content-type') || ''
       if (!resp.ok || !contentType.includes('application/json')) {
         throw new Error('StaticHostNoBackend')
@@ -510,6 +516,17 @@ export default function App() {
 
       <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-6 sm:py-8 space-y-6">
         <DocScanner onExtracted={handleExtractedFromScanner} />
+
+        <MstFinderCard
+          apiBase={apiBase}
+          apiVersion={apiVersion}
+          demoMode={demoMode}
+          cmndValue={formValues.oldId}
+          fullName={formValues.fullName}
+          provinceCode={formValues.provinceCode}
+          onChangeCmnd={(val) => handleChangeField('oldId', val)}
+          onFoundMstSelect={(mst) => handleChangeField('oldId', mst)}
+        />
 
         <SearchForm
           formValues={formValues}
