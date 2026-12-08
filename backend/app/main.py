@@ -109,7 +109,7 @@ class TaxLookupRequest(BaseModel):
     captcha_code: str = Field(..., min_length=1, max_length=12)
     full_name: str = Field(..., min_length=2, max_length=120)
     province_code: str | None = Field(default="", max_length=12)
-    old_id: str | None = Field(default="", max_length=20)
+    old_id: str | None = Field(default="", max_length=24)
     demo_scenario: Literal["CLEAR", "WARNING_30D", "RESTRICTED"] = Field(default="CLEAR")
 
     @field_validator("full_name")
@@ -123,16 +123,20 @@ class TaxLookupRequest(BaseModel):
     @field_validator("old_id")
     @classmethod
     def validate_old_id(cls, value: str | None) -> str:
-        digits = sanitize_id_number(value)
-        if digits and len(digits) not in (9, 12):
-            raise ValueError("Số CMND cũ gồm 9 chữ số hoặc CCCD gồm 12 chữ số (hoặc để trống nếu quên).")
-        return digits
+        alnum = sanitize_identity_or_passport(value)
+        if not alnum:
+            return ""
+        if alnum.isdigit() and len(alnum) not in (9, 10, 12, 13, 14):
+            raise ValueError("Số nhập vào cần là CMND (9 số), Mã số thuế (10 số), CCCD (12 số) hoặc Số Hộ chiếu (hoặc bỏ trống nếu quên).")
+        return alnum
 
 
 class DirectExitLookupRequest(BaseModel):
     exit_session_id: str = Field(..., min_length=8, max_length=64)
     mst: str | None = Field(default="", max_length=20)
     id_or_passport: str | None = Field(default="", max_length=24)
+    full_name: str | None = Field(default="", max_length=120)
+    province_code: str | None = Field(default="", max_length=12)
     captcha_xc: str = Field(..., min_length=1, max_length=12)
     captcha_se: str | None = Field(default="", max_length=12)
 
@@ -140,12 +144,14 @@ class DirectExitLookupRequest(BaseModel):
     def validate_at_least_one_identifier(self):
         clean_mst = sanitize_id_number(self.mst)[:14]
         clean_doc = sanitize_identity_or_passport(self.id_or_passport)
-        if not clean_mst and not clean_doc:
+        clean_name = normalize_vn_name(self.full_name or "")
+        if not clean_mst and not clean_doc and not clean_name:
             raise ValueError(
-                "Vui lòng nhập ít nhất Mã số thuế cá nhân hoặc Số giấy tờ (CMND / CCCD / Số Hộ chiếu) để tra cứu trên cổng Tổng cục Thuế."
+                "Vui lòng nhập Mã số thuế, Số giấy tờ (CMND / CCCD / Số Hộ chiếu) hoặc Họ tên để tra cứu."
             )
         self.mst = clean_mst
         self.id_or_passport = clean_doc
+        self.full_name = clean_name
         return self
 
 
@@ -153,7 +159,7 @@ class DirectExitLookupRequest(BaseModel):
 async def health_check() -> dict:
     return {
         "status": "ok",
-        "version": "1.1.0",
+        "version": "1.2.0",
         "privacy_policy": "zero-retention",
         "database": "none",
         "captcha_mode": "human-in-the-loop",
@@ -180,11 +186,6 @@ async def get_captcha_challenge(
 @app.get("/api/exit-captcha")
 @limiter.limit(settings.captcha_rate_limit)
 async def get_exit_portal_captcha_challenge(request: Request) -> dict:
-    """
-    Fetch live CAPTCHA images from BOTH GDT WebSphere Exit Portals:
-      - /wps/portal/Home/nt/xc (Đã có thông báo xuất cảnh)
-      - /wps/portal/Home/nt/se (Thông báo sẽ tạm hoãn xuất cảnh)
-    """
     del request
     return await create_exit_portal_captcha_session()
 
@@ -211,7 +212,7 @@ async def perform_tax_and_exit_lookup(
     is_demo_mode = session.mode == "DEMO"
 
     try:
-        mst_records = await lookup_mst_records(
+        mst_records, mst_portal_note = await lookup_mst_records(
             session=session,
             full_name=body.full_name,
             captcha_code=body.captcha_code,
@@ -225,14 +226,16 @@ async def perform_tax_and_exit_lookup(
             is_demo=is_demo_mode,
             demo_scenario=body.demo_scenario,
         )
+        if mst_portal_note and not is_demo_mode:
+            exit_info["summary_message"] = mst_portal_note
 
-        # In live mode, automatically pre-initialize the Step 3 GDT Exit Portal CAPTCHAs!
         exit_captcha_bundle = None
         if not is_demo_mode:
             exit_captcha_bundle = await create_exit_portal_captcha_session()
 
         payload = {
             "is_demo": is_demo_mode,
+            "mst_portal_note": mst_portal_note,
             "normalized_query": {
                 "full_name_unicode": body.full_name,
                 "full_name_ascii": to_ascii_vn(body.full_name),
@@ -308,6 +311,8 @@ async def perform_direct_exit_lookup(
             id_or_passport=body.id_or_passport,
             captcha_xc=body.captcha_xc,
             captcha_se=body.captcha_se or "",
+            full_name=body.full_name or "",
+            province_code=body.province_code or "",
         )
         return JSONResponse(status_code=200, content={"exit_status": exit_result})
     except ExitCaptchaVerificationError as exc:

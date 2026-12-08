@@ -5,6 +5,7 @@ from bs4 import BeautifulSoup
 from app.config import settings
 from app.services.captcha_session import EphemeralExitPortalSession, SingleExitPortalTarget
 from app.utils.vn_text import (
+    get_gdt_cqt_code,
     normalize_vn_name,
     sanitize_id_number,
     sanitize_identity_or_passport,
@@ -112,6 +113,8 @@ async def _post_single_websphere_portal(
     mst: str,
     doc_id: str,
     captcha_code: str,
+    cqt_code: str = "",
+    query_ascii_name: str = "",
 ) -> dict:
     if target is None or not captcha_code.strip():
         return {"skipped": True, "reachable": False, "captcha_invalid": False, "notices": [], "lifted_notices": []}
@@ -119,11 +122,11 @@ async def _post_single_websphere_portal(
     payload = {
         "loaiTbThxc": target.loai_tb_thxc,
         "cmd": "search",
-        "cqt": "",  # "" = Tất cả 63 cơ quan thuế trên toàn quốc
+        "cqt": "" if (mst or doc_id) else cqt_code,
         "tin": "",
         "tinCn": mst,
         "giayTo": doc_id,
-        "captcha": captcha_code.strip(),
+        "captcha": captcha_code.strip(),  # Preserve exact lowercase/uppercase!
         "pageNumber": "1",
     }
     try:
@@ -139,6 +142,16 @@ async def _post_single_websphere_portal(
             return {"skipped": False, "reachable": False, "captcha_invalid": False, "notices": [], "lifted_notices": []}
 
         parsed = _parse_websphere_ckctn_results(resp.text, source_type=source_type)
+        # If searching without MST/ID, filter returned page rows by user's normalized Vietnamese name
+        if not mst and not doc_id and query_ascii_name and not parsed.get("captcha_invalid"):
+            parsed["notices"] = [
+                n for n in parsed["notices"]
+                if query_ascii_name in to_ascii_vn(n.get("taxpayer_name", "") + " " + n.get("note", ""))
+            ]
+            parsed["lifted_notices"] = [
+                n for n in parsed["lifted_notices"]
+                if query_ascii_name in to_ascii_vn(n.get("taxpayer_name", "") + " " + n.get("note", ""))
+            ]
         return {
             "skipped": False,
             "reachable": True,
@@ -154,6 +167,8 @@ async def submit_live_exit_portal_lookup(
     id_or_passport: str | None,
     captcha_xc: str,
     captcha_se: str = "",
+    full_name: str = "",
+    province_code: str = "",
 ) -> dict:
     """
     Submit human-entered CAPTCHAs directly to live IBM WebSphere portals:
@@ -163,6 +178,9 @@ async def submit_live_exit_portal_lookup(
     """
     clean_mst = sanitize_id_number(mst)[:14] if mst else ""
     clean_doc = sanitize_identity_or_passport(id_or_passport)
+    cqt_code = get_gdt_cqt_code(province_code)
+    query_ascii_name = to_ascii_vn(full_name)
+    name_only_mode = not clean_mst and not clean_doc
 
     try:
         xc_res, se_res = await asyncio.gather(
@@ -172,6 +190,8 @@ async def submit_live_exit_portal_lookup(
                 mst=clean_mst,
                 doc_id=clean_doc,
                 captcha_code=captcha_xc,
+                cqt_code=cqt_code,
+                query_ascii_name=query_ascii_name,
             ),
             _post_single_websphere_portal(
                 target=exit_session.se_target,
@@ -179,6 +199,8 @@ async def submit_live_exit_portal_lookup(
                 mst=clean_mst,
                 doc_id=clean_doc,
                 captcha_code=captcha_se,
+                cqt_code=cqt_code,
+                query_ascii_name=query_ascii_name,
             ),
         )
 
@@ -189,7 +211,7 @@ async def submit_live_exit_portal_lookup(
             if se_res.get("captcha_invalid"):
                 which.append("Cổng Sắp tạm hoãn (Hình B)")
             raise ExitCaptchaVerificationError(
-                f"Mã xác nhận tại {', '.join(which)} chưa đúng. Hệ thống đã tải ảnh mã mới để cô/chú nhập lại."
+                f"Mã xác nhận tại {', '.join(which)} chưa đúng (lưu ý nhập đúng chữ thường/số như trong ảnh). Hệ thống đã tải mã mới để cô/chú nhập lại."
             )
 
         active_bans = xc_res.get("notices", [])
@@ -200,29 +222,35 @@ async def submit_live_exit_portal_lookup(
 
         if active_bans:
             status = "RESTRICTED"
-            title = "Kết quả trực tiếp từ Tổng cục Thuế: Có thông báo tạm hoãn xuất cảnh"
-            msg = "Hệ thống Tổng cục Thuế (gdt.gov.vn) ghi nhận thông báo tạm hoãn / gia hạn tạm hoãn xuất cảnh khớp với thông tin tra cứu."
+            title = "Kết quả trực tiếp từ Cục Thuế: Có thông báo tạm hoãn xuất cảnh"
+            msg = "Hệ thống Cục Thuế (gdt.gov.vn) ghi nhận thông báo tạm hoãn / gia hạn tạm hoãn xuất cảnh khớp với thông tin tra cứu."
         elif warnings_30d:
             status = "WARNING_30D"
-            title = "Kết quả trực tiếp từ Tổng cục Thuế: Có thông báo sẽ tạm hoãn xuất cảnh"
-            msg = "Hệ thống Tổng cục Thuế (gdt.gov.vn) ghi nhận thông báo đôn đốc / sẽ áp dụng tạm hoãn xuất cảnh."
+            title = "Kết quả trực tiếp từ Cục Thuế: Có thông báo sẽ tạm hoãn xuất cảnh"
+            msg = "Hệ thống Cục Thuế (gdt.gov.vn) ghi nhận thông báo đôn đốc / sẽ áp dụng tạm hoãn xuất cảnh."
         elif checked_xc:
             status = "CLEAR"
             if lifted:
-                title = "Đã có thông báo HỦY BỎ tạm hoãn xuất cảnh trên cổng Tổng cục Thuế"
+                title = "Đã có thông báo HỦY BỎ tạm hoãn xuất cảnh trên cổng Cục Thuế"
                 msg = "Hồ sơ từng có thông báo trước đây nhưng đã có thông báo hủy bỏ tạm hoãn xuất cảnh."
-            elif checked_se:
-                title = "Kết quả trực tiếp từ Tổng cục Thuế: Không có thông báo trên cả 2 danh sách"
+            elif name_only_mode:
+                title = "Không thấy trùng Họ tên trong trang thông báo mới nhất của địa phương"
                 msg = (
-                    "Đã đối chiếu trực tiếp với hệ thống Tổng cục Thuế (gdt.gov.vn) trên toàn bộ 63 Cơ quan thuế: "
-                    "không có thông báo tạm hoãn hoặc sắp tạm hoãn xuất cảnh cho thông tin này."
+                    "Đã đối chiếu trang thông báo xuất cảnh mới nhất trên gdt.gov.vn nhưng do cô/chú chưa nhập Mã số thuế hoặc Số CMND / Hộ chiếu, "
+                    "kết quả theo Họ tên chỉ mang tính tham khảo bước đầu. Để chính xác gần 100%, cô/chú nên nhập thêm Số CMND 9 số cũ / Số Hộ chiếu hoặc dùng Mẫu Giấy Ủy Quyền bên dưới."
+                )
+            elif checked_se:
+                title = "Kết quả trực tiếp từ Cục Thuế: Không có thông báo trên cả 2 danh sách"
+                msg = (
+                    "Đã đối chiếu trực tiếp với hệ thống Cục Thuế (gdt.gov.vn) trên toàn bộ 63 Cơ quan thuế: "
+                    "không có thông báo tạm hoãn hoặc sắp tạm hoãn xuất cảnh cho số định danh này."
                 )
             else:
-                title = "Kết quả trực tiếp từ Tổng cục Thuế: Không có thông báo tạm hoãn xuất cảnh"
+                title = "Kết quả trực tiếp từ Cục Thuế: Không có thông báo tạm hoãn xuất cảnh"
                 msg = "Đã đối chiếu trực tiếp danh sách tạm hoãn xuất cảnh trên gdt.gov.vn: không tìm thấy thông báo hạn chế."
         else:
             status = "MANUAL_CHECK_NEEDED"
-            title = "Không nhận được phản hồi đầy đủ từ máy chủ Tổng cục Thuế"
+            title = "Không nhận được phản hồi đầy đủ từ máy chủ Cục Thuế"
             msg = "Kết nối tới gdt.gov.vn bị ngắt quãng. Cô/chú vui lòng thử lại hoặc bấm mở cổng chính thức bên dưới."
 
         return {

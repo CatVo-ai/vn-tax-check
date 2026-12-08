@@ -198,29 +198,30 @@ export default function SearchForm({
           </select>
         </div>
 
-        {/* Field 3: Optional Old ID */}
+        {/* Field 3: Optional Old ID / MST / Passport */}
         <div>
           <label
             htmlFor="input-old-id"
             className="block text-xl font-bold text-civic-ink"
           >
-            3. Số CMND (9 số) hoặc CCCD cũ (12 số) <span className="font-normal text-civic-muted">(Không bắt buộc)</span>
+            3. Số CMND (9 số), CCCD (12 số), Mã số thuế (10 số) hoặc Hộ chiếu <span className="font-normal text-civic-muted">(Không bắt buộc)</span>
           </label>
           <p id="hint-old-id" className="mt-1 text-base sm:text-lg text-civic-muted">
-            Hãy <strong>bỏ trống ô này</strong> nếu cô/chú không còn nhớ số giấy tờ cũ.
+            Hãy <strong>bỏ trống ô này</strong> nếu cô/chú đã quên (nếu nhập MST 10 số hoặc CCCD 12 số sẽ tìm được hồ sơ MST ngay ở Bước 2).
           </p>
           <input
             id="input-old-id"
             name="oldId"
             type="text"
-            inputMode="numeric"
             autoComplete="off"
-            maxLength={15}
+            autoCapitalize="characters"
+            spellCheck="false"
+            maxLength={18}
             aria-describedby="hint-old-id"
-            placeholder="Bỏ trống nếu quên (hoặc nhập 9 / 12 chữ số)"
+            placeholder="Bỏ trống nếu quên (hoặc nhập CMND / MST / Hộ chiếu)"
             value={formValues.oldId}
-            onChange={(e) => onChangeField('oldId', e.target.value.replace(/[^\d\s]/g, ''))}
-            className="civic-input mt-2.5 font-mono tracking-wider"
+            onChange={(e) => onChangeField('oldId', e.target.value.toUpperCase().replace(/[^A-Z0-9\s-]/g, ''))}
+            className="civic-input mt-2.5 font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-base"
           />
         </div>
 
@@ -356,19 +357,24 @@ export default function SearchForm({
                 </div>
               </div>
 
+              <p className="mt-2.5 text-base font-semibold text-civic-navy">
+                Lưu ý: Gõ đúng <strong>chữ thường</strong> và chữ số y hệt trong hình (ví dụ: <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-paper-border">ngny6</code>).
+              </p>
+
               <input
                 id="input-captcha-code"
                 name="captchaCode"
                 type="text"
                 required
                 autoComplete="off"
-                autoCapitalize="characters"
+                autoCapitalize="none"
+                autoCorrect="off"
                 spellCheck="false"
                 maxLength={8}
-                placeholder="Nhập các chữ/số ở hình trên"
+                placeholder="Nhập đúng chữ thường & số ở hình trên"
                 value={formValues.captchaCode}
-                onChange={(e) => onChangeField('captchaCode', e.target.value.toUpperCase())}
-                className="civic-input mt-3 font-mono text-2xl font-bold uppercase tracking-[0.2em] text-center sm:text-left"
+                onChange={(e) => onChangeField('captchaCode', e.target.value.trim())}
+                className="civic-input mt-2 font-mono text-2xl font-bold tracking-[0.18em] text-center sm:text-left placeholder:tracking-normal placeholder:font-sans placeholder:text-base placeholder:font-normal"
               />
             </>
           )}

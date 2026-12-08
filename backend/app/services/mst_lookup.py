@@ -18,11 +18,17 @@ class UpstreamPortalError(Exception):
     """Raised when the upstream GDT portal fails to respond during lookup."""
 
 
+# Exact error messages returned by mstcn.jsp ONLY when CAPTCHA is wrong
 _WRONG_CAPTCHA_PHRASES = (
     "VUI LONG NHAP DUNG MA XAC NHAN",
     "MA XAC NHAN KHONG DUNG",
     "SAI MA XAC NHAN",
-    "NHAP MA XAC NHAN",
+)
+
+_MISSING_MST_PHRASES = (
+    "VUI LONG NHAP MA SO THUE",
+    "NHAP MA SO THUE",
+    "MA SO THUE KHONG DUOC DE TRONG",
 )
 
 
@@ -30,27 +36,36 @@ def _parse_gdt_mst_table(
     html: str,
     query_name: str,
     province_code: str | None,
-) -> list[dict]:
+) -> tuple[list[dict], str]:
     soup = BeautifulSoup(html, "lxml")
-    normalized_html_ascii = to_ascii_vn(soup.get_text(" ", strip=True))
 
-    for phrase in _WRONG_CAPTCHA_PHRASES:
-        if phrase in normalized_html_ascii and "BANG THONG TIN" not in normalized_html_ascii:
-            raise CaptchaVerificationError(
-                "Mã xác nhận chưa đúng hoặc đã hết hạn. Hệ thống đã đổi mã mới dễ nhìn hơn để cô/chú nhập lại."
-            )
+    # Check dedicated error elements inside css-panes first so static form labels don't trigger false positives
+    panes = soup.find("div", class_="css-panes") or soup
+    panes_ascii = to_ascii_vn(panes.get_text(" ", strip=True))
 
-    table = soup.find("table", class_="ta_border")
+    table = panes.find("table", class_="ta_border")
     if table is None:
-        # Fallback: locate any table containing "Mã số thuế" header
-        for candidate in soup.find_all("table"):
+        for candidate in panes.find_all("table"):
+            if "search_form" in (candidate.get("class") or []):
+                continue
             header_ascii = to_ascii_vn(candidate.get_text(" ", strip=True))
             if "MA SO THUE" in header_ascii and "CO QUAN THUE" in header_ascii:
                 table = candidate
                 break
 
     if table is None:
-        return []
+        for phrase in _WRONG_CAPTCHA_PHRASES:
+            if phrase in panes_ascii:
+                raise CaptchaVerificationError(
+                    "Mã xác nhận chưa đúng (lưu ý gõ đúng chữ thường và chữ số như hình). Hệ thống đã đổi mã mới để cô/chú nhập lại."
+                )
+        for phrase in _MISSING_MST_PHRASES:
+            if phrase in panes_ascii:
+                return (
+                    [],
+                    "Theo quy định mới của Cục Thuế (Thông tư 86/2024/TT-BTC), cổng tra cứu MST yêu cầu phải có Mã số thuế 10 số hoặc CCCD 12 số (không còn cho tìm MST chỉ bằng Họ tên hoặc CMND 9 số cũ). Cô/chú hãy kéo xuống Bước 3 ngay bên dưới để tra trực tiếp danh sách Xuất cảnh bằng CMND 9 số cũ / Hộ chiếu / Tỉnh thành!",
+                )
+        return [], ""
 
     records: list[dict] = []
     rows = table.find_all("tr")
@@ -59,8 +74,6 @@ def _parse_gdt_mst_table(
         if len(cells) < 4:
             continue
 
-        # Typical GDT mstcn.jsp columns:
-        # [0] STT | [1] MST | [2] Tên người nộp thuế | [3] Cơ quan thuế | [4] Số CMT/CCCD | [5] Ngày thay đổi | [6] Ghi chú
         first_clean = cells[0].strip()
         if not first_clean.isdigit() and not cells[1].strip().replace("-", "").isdigit():
             continue
@@ -102,7 +115,7 @@ def _parse_gdt_mst_table(
         key=lambda item: (item["province_matched"], item["match_score"]),
         reverse=True,
     )
-    return records
+    return records, ""
 
 
 def _build_demo_records(
@@ -140,10 +153,10 @@ async def lookup_mst_records(
     captcha_code: str,
     province_code: str | None = None,
     old_id: str | None = None,
-) -> list[dict]:
+) -> tuple[list[dict], str]:
     """
-    Flow A: Submit human-entered CAPTCHA + minimal identity info to find Tax IDs (MST).
-    Strictly destroys the session client in RAM upon completion (Zero-Retention).
+    Flow A: Submit human-entered CAPTCHA (preserving exact case!) + identity info to mstcn.jsp.
+    Under Circular 86/2024/TT-BTC, 10-digit MST or 12-digit CCCD is also passed into `mst`.
     """
     cleaned_captcha = (captcha_code or "").strip()
     if not cleaned_captcha:
@@ -156,7 +169,7 @@ async def lookup_mst_records(
                 raise CaptchaVerificationError(
                     "Mã xác nhận mô phỏng chưa khớp. Hệ thống đã tạo mã mới để cô/chú nhập lại."
                 )
-            return _build_demo_records(full_name, province_code, old_id)
+            return _build_demo_records(full_name, province_code, old_id), ""
 
         if session.client is None:
             raise CaptchaVerificationError(
@@ -164,18 +177,22 @@ async def lookup_mst_records(
             )
 
         clean_name = normalize_vn_name(full_name)
-        clean_id = sanitize_id_number(old_id)
+        digits_id = sanitize_id_number(old_id)
         province_hint = get_province_label(province_code).split("(")[0].strip()
+
+        # On mstcn.jsp (2025/2026), 10-digit MST or 12-digit personal ID (CCCD) goes in `mst`
+        mst_field = digits_id if len(digits_id) in (10, 12) else ""
+        cmt_field = digits_id if len(digits_id) in (9, 12) else ""
 
         payload = dict(session.hidden_fields)
         payload.update(
             {
                 "cm": payload.get("cm", "cm"),
-                "mst": "",
+                "mst": mst_field,
                 "fullname": clean_name,
                 "address": province_hint,
-                "cmt": clean_id,
-                "captcha": cleaned_captcha,
+                "cmt": cmt_field,
+                "captcha": cleaned_captcha,  # Preserve exact lowercase/uppercase!
             }
         )
 
@@ -202,5 +219,4 @@ async def lookup_mst_records(
             f"Không thể hoàn tất kết nối tới cổng tra cứu MST ({type(exc).__name__})."
         ) from exc
     finally:
-        # Zero-Retention: always close and wipe cookies/buffers from RAM immediately
         await session.aclose()

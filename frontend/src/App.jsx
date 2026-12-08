@@ -251,9 +251,9 @@ export default function App() {
       return
     }
 
-    const digitsOnlyId = formValues.oldId.replace(/\D+/g, '')
-    if (digitsOnlyId && digitsOnlyId.length !== 9 && digitsOnlyId.length !== 12) {
-      setFormError('Số CMND cũ gồm đúng 9 chữ số hoặc CCCD gồm 12 chữ số. Nếu không nhớ rõ, cô/chú hãy xóa trống Mục 3.')
+    const alnumId = formValues.oldId.trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+    if (alnumId && /^\d+$/.test(alnumId) && ![9, 10, 12, 13, 14].includes(alnumId.length)) {
+      setFormError('Số nhập vào cần là CMND (9 số), Mã số thuế (10 số), CCCD (12 số) hoặc Số Hộ chiếu. Nếu không nhớ rõ, cô/chú hãy xóa trống Mục 3.')
       return
     }
 
@@ -278,7 +278,7 @@ export default function App() {
       const demoData = buildClientDemoLookupResult({
         fullName: cleanName,
         provinceCode: formValues.provinceCode,
-        oldId: digitsOnlyId,
+        oldId: alnumId,
         demoScenario,
       })
       setLookupResult(demoData)
@@ -301,7 +301,7 @@ export default function App() {
           captcha_code: formValues.captchaCode.trim(),
           full_name: cleanName,
           province_code: formValues.provinceCode,
-          old_id: digitsOnlyId,
+          old_id: alnumId,
           demo_scenario: demoScenario,
         }),
       })
@@ -522,6 +522,8 @@ export default function App() {
             apiBase={apiBase}
             prefilledMst={foundFirstMst}
             prefilledDocId={formValues.oldId}
+            fullName={formValues.fullName}
+            provinceCode={formValues.provinceCode}
             initialExitSession={exitCaptchaBundle}
             onExitResultReady={handleDirectExitResult}
           />

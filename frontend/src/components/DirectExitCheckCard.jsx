@@ -33,6 +33,8 @@ export default function DirectExitCheckCard({
   apiBase,
   prefilledMst,
   prefilledDocId,
+  fullName,
+  provinceCode,
   initialExitSession,
   onExitResultReady,
 }) {
@@ -129,17 +131,18 @@ export default function DirectExitCheckCard({
     setErrorMsg('')
 
     const cleanMst = mst.replace(/\D+/g, '')
-    const cleanDoc = docId.trim().toUpperCase()
-    if (!cleanMst && !cleanDoc) {
-      setErrorMsg('Cô/chú vui lòng nhập ít nhất Mã số thuế cá nhân hoặc Số giấy tờ (CMND / CCCD / Số Hộ chiếu).')
+    const cleanDoc = docId.trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+    const cleanName = (fullName || '').trim()
+    if (!cleanMst && !cleanDoc && cleanName.length < 2) {
+      setErrorMsg('Cô/chú vui lòng nhập Mã số thuế, Số giấy tờ (CMND / CCCD / Số Hộ chiếu) hoặc điền Họ tên ở Bước 2.')
       return
     }
     if (!captchaXc.trim()) {
-      setErrorMsg('Cô/chú vui lòng nhập Mã xác nhận Hình A (Cổng Tạm hoãn xuất cảnh).')
+      setErrorMsg('Cô/chú vui lòng nhập Mã xác nhận Hình A (gõ đúng chữ thường và số như hình).')
       return
     }
     if (checkBothPortals && exitSession?.se_captcha_image && !captchaSe.trim()) {
-      setErrorMsg('Cô/chú vui lòng nhập thêm Mã xác nhận Hình B (Cổng Cảnh báo sẽ tạm hoãn), hoặc bỏ tích kiểm tra cổng B.')
+      setErrorMsg('Cô/chú vui lòng nhập thêm Mã xác nhận Hình B, hoặc bỏ dấu tích kiểm tra cổng B.')
       return
     }
     if (!exitSession?.exit_session_id) {
@@ -157,6 +160,8 @@ export default function DirectExitCheckCard({
           exit_session_id: exitSession.exit_session_id,
           mst: cleanMst,
           id_or_passport: cleanDoc,
+          full_name: cleanName,
+          province_code: provinceCode || '',
           captcha_xc: captchaXc.trim(),
           captcha_se: checkBothPortals ? captchaSe.trim() : '',
         }),
@@ -288,10 +293,13 @@ export default function DirectExitCheckCard({
               type="text"
               maxLength={8}
               autoComplete="off"
-              placeholder="Nhập mã Hình A"
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck="false"
+              placeholder="Nhập đúng chữ thường & số Hình A"
               value={captchaXc}
-              onChange={(e) => setCaptchaXc(e.target.value)}
-              className="civic-input flex-1 font-mono text-2xl font-bold tracking-[0.2em]"
+              onChange={(e) => setCaptchaXc(e.target.value.trim())}
+              className="civic-input flex-1 font-mono text-2xl font-bold tracking-[0.18em] placeholder:tracking-normal placeholder:font-sans placeholder:text-base placeholder:font-normal"
             />
           </div>
         </div>
@@ -328,10 +336,13 @@ export default function DirectExitCheckCard({
                 type="text"
                 maxLength={8}
                 autoComplete="off"
-                placeholder="Nhập mã Hình B"
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck="false"
+                placeholder="Nhập đúng chữ thường & số Hình B"
                 value={captchaSe}
-                onChange={(e) => setCaptchaSe(e.target.value)}
-                className="civic-input flex-1 font-mono text-2xl font-bold tracking-[0.2em]"
+                onChange={(e) => setCaptchaSe(e.target.value.trim())}
+                className="civic-input flex-1 font-mono text-2xl font-bold tracking-[0.18em] placeholder:tracking-normal placeholder:font-sans placeholder:text-base placeholder:font-normal"
               />
             </div>
           )}
