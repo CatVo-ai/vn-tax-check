@@ -150,6 +150,11 @@ def _parse_gdt_mst_table(
         key=lambda item: (item["province_matched"], item["match_score"]),
         reverse=True,
     )
+    if not records:
+        return (
+            [],
+            "Đã xác thực mã CAPTCHA thành công trên cổng Cục Thuế (tracuunnt.gdt.gov.vn): Không tìm thấy Mã số thuế cá nhân nào đăng ký dưới số giấy tờ này.",
+        )
     return records, ""
 
 
@@ -238,6 +243,7 @@ async def lookup_mst_by_cmnd(
             session.form_action or session.page_url,
             data=payload,
             headers={
+                "Origin": "https://tracuunnt.gdt.gov.vn",
                 "Referer": session.page_url,
                 "Content-Type": "application/x-www-form-urlencoded",
             },

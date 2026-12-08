@@ -71,8 +71,8 @@ export default function MstFinderCard({
   const cleanedInput = (cmndValue || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
   const isPureDigits = /^\d+$/.test(cleanedInput)
   const isPassportFormat = Boolean(cleanedInput && !isPureDigits)
-  const backendNeedsV11Upgrade = !demoMode && apiVersion === '1.1.0'
-  const backendNeedsV14ForPassport = !demoMode && isPassportFormat && apiVersion === '1.3.0'
+  const backendNeedsV11Upgrade = !demoMode && (apiVersion === '1.1.0' || apiVersion === '1.3.0' || apiVersion === '1.4.0')
+  const backendNeedsV14ForPassport = false
 
   useEffect(() => {
     if (forceOpenSignal) {
@@ -302,7 +302,10 @@ export default function MstFinderCard({
               className="rounded-xl border-2 border-amber-600 bg-amber-50 p-4 text-amber-950 space-y-2"
             >
               <p className="font-bold text-lg">
-                Cần bấm Manual Deploy trên Render để kích hoạt cổng tìm MST
+                Đang chờ máy chủ Render cập nhật bản sửa lỗi phiên CAPTCHA (`v1.4.1`)
+              </p>
+              <p className="text-base leading-relaxed">
+                Máy chủ Render hiện đang ở bản <code>{apiVersion}</code>. Bạn vui lòng đợi khoảng 1–2 phút để Render tự động cập nhật lên <code>1.4.1</code> (hoặc vào <strong>dashboard.render.com → vn-tax-check-api → Manual Deploy → Deploy latest commit</strong>), sau đó tải lại trang này.
               </p>
             </div>
           ) : (
@@ -392,7 +395,7 @@ export default function MstFinderCard({
                   autoCapitalize="none"
                   autoCorrect="off"
                   spellCheck="false"
-                  placeholder="Nhập 5 chữ thường / số ở hình trên"
+                  placeholder="Nhập 5 chữ/số ở hình trên"
                   value={captchaInput}
                   onChange={(e) => setCaptchaInput(e.target.value.trim())}
                   className="civic-input font-mono text-2xl font-bold tracking-[0.18em] text-center sm:text-left placeholder:tracking-normal placeholder:font-sans placeholder:text-base placeholder:font-normal"

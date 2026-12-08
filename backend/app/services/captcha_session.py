@@ -215,15 +215,12 @@ def _extract_form_and_captcha_url(html: str, base_url: str) -> tuple[str, dict[s
         img_id = (img.get("id") or "").lower()
         alt = (img.get("alt") or "").lower()
         if "captcha" in src.lower() or "captcha" in img_id or "captcha" in alt:
-            # Append random uid when mstcn.jsp leaves ?uid= empty
-            if src.endswith("uid="):
-                src = f"{src}{secrets.token_hex(4)}"
+            # Keep `/tcnnt/captcha.png?uid=` with empty uid as in mstcn.jsp HTML
             captcha_src = urljoin(base_url, src)
             break
 
     if not captcha_src:
-        uid = secrets.token_hex(4)
-        captcha_src = urljoin(base_url, f"/tcnnt/captcha.png?uid={uid}")
+        captcha_src = urljoin(base_url, "/tcnnt/captcha.png?uid=")
 
     return form_action, hidden_fields, captcha_src
 
@@ -388,6 +385,15 @@ async def _init_single_websphere_exit_target(
             await client.aclose()
             return None, None, f"HTTP {resp.status_code}"
 
+        def _keep_ws_scouter(r: httpx.Response) -> None:
+            host = r.url.host or "www.gdt.gov.vn"
+            for sc in r.headers.get_list("set-cookie"):
+                first = sc.split(";", 1)[0].strip()
+                if first.startswith("SCOUTER=") and "=" in first:
+                    _, val = first.split("=", 1)
+                    client.cookies.set("SCOUTER", val.strip(), domain=host, path="/")
+
+        _keep_ws_scouter(resp)
         resolved_url = str(resp.url)
         html = resp.text
         soup = BeautifulSoup(html, "lxml")
@@ -423,6 +429,7 @@ async def _init_single_websphere_exit_target(
             captcha_url,
             headers={"Referer": resolved_url, "Accept": "image/*,*/*;q=0.8"},
         )
+        _keep_ws_scouter(img_resp)
         ctype = (img_resp.headers.get("content-type") or "image/png").split(";")[0].strip()
         if img_resp.status_code >= 400 or len(img_resp.content) < 64:
             await client.aclose()

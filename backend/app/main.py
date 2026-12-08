@@ -181,7 +181,7 @@ class MstByCmndRequest(BaseModel):
 async def health_check() -> dict:
     return {
         "status": "ok",
-        "version": "1.4.0",
+        "version": "1.4.1",
         "privacy_policy": "zero-retention",
         "database": "none",
         "captcha_mode": "human-in-the-loop",
