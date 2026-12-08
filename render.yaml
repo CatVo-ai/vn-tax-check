@@ -14,12 +14,8 @@ services:
   - type: web
     name: vn-tax-check-web
     runtime: static
-    rootDir: frontend
-    buildCommand: npm install && npm run build
-    staticPublishPath: dist
+    buildCommand: npm --prefix frontend install && npm --prefix frontend run build
+    staticPublishPath: ./frontend/dist
     envVars:
       - key: VITE_API_BASE_URL
-        fromService:
-          type: web
-          name: vn-tax-check-api
-          envVarKey: RENDER_EXTERNAL_URL
+        value: https://vn-tax-check-api.onrender.com

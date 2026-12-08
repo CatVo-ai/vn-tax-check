@@ -304,9 +304,14 @@ export default function SearchForm({
               <div className="mt-3 flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
                 <div className="flex min-h-[92px] flex-1 items-center justify-center rounded-xl border-2 border-civic-navy/35 bg-white p-2.5 shadow-inner">
                   {isCaptchaLoading ? (
-                    <div className="flex items-center gap-2.5 text-lg font-semibold text-civic-muted">
-                      <RefreshCw className="h-6 w-6 animate-spin text-civic-navy" aria-hidden="true" />
-                      <span>Đang tải mã xác nhận mới...</span>
+                    <div className="flex flex-col items-center gap-1.5 text-center px-2">
+                      <div className="flex items-center gap-2.5 text-lg font-semibold text-civic-navy">
+                        <RefreshCw className="h-6 w-6 animate-spin shrink-0" aria-hidden="true" />
+                        <span>Đang kết nối cổng Tổng cục Thuế...</span>
+                      </div>
+                      <span className="text-sm text-civic-muted">
+                        (Lần mở đầu tiên có thể mất 15–30 giây để khởi động kết nối an toàn)
+                      </span>
                     </div>
                   ) : displayedCaptchaSrc ? (
                     <img

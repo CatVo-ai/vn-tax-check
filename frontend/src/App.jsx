@@ -394,7 +394,7 @@ export default function App() {
 
   const foundFirstMst = lookupResult?.mst_records?.[0]?.mst || ''
   const shareableConnectedUrl =
-    typeof window !== 'undefined' && apiBase
+    typeof window !== 'undefined' && apiBase && apiBase !== ENV_API_BASE
       ? `${window.location.origin}${window.location.pathname}?api=${encodeURIComponent(apiBase)}`
       : ''
 
