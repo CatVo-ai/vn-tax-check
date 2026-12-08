@@ -14,7 +14,7 @@ PROVINCE_TAX_KEYWORDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "BRVT": ("Bà Rịa - Vũng Tàu", ("BA RIA", "VUNG TAU", "PHU MY", "LONG DIEN", "XUYEN MOC")),
     "BG": ("Bắc Giang", ("BAC GIANG", "VIET YEN", "HIEP HOA", "LUC NAM")),
     "BK": ("Bắc Kạn", ("BAC KAN", "BA BE", "CHO DON")),
-    "BL": ("Bạc Liêu", ("BAC LIEU", "GIA RAI", "VINA", "HONG DAN")),
+    "BL": ("Bạc Liêu", ("BAC LIEU", "GIA RAI", "HONG DAN")),
     "BN": ("Bắc Ninh", ("BAC NINH", "TU SON", "YEN PHONG", "QUE VO", "TIEN DU")),
     "BTRE": ("Bến Tre", ("BEN TRE", "BA TRI", "BINH DAI", "MO CAY", "CHO LACH")),
     "BDINH": ("Bình Định", ("BINH DINH", "QUY NHON", "AN NHON", "HOAI NHON", "TAY SON")),
@@ -70,8 +70,72 @@ PROVINCE_TAX_KEYWORDS: dict[str, tuple[str, tuple[str, ...]]] = {
     "YB": ("Yên Bái", ("YEN BAI", "NGHIA LO", "TRAN YEN")),
 }
 
+# Exact CQT codes from select[name="cqt"] on https://www.gdt.gov.vn/wps/portal/Home/nt/xc
+PROVINCE_TO_GDT_CQT: dict[str, str] = {
+    "HN": "101",
+    "HCM": "701",
+    "BRVT": "717",
+    "BD": "711",
+    "BN": "223",
+    "BG": "221",
+    "CB": "203",
+    "CM": "823",
+    "BL": "821",
+    "CT": "815",
+    "HGI": "816",
+    "ST": "819",
+    "DN": "501",
+    "QNAM": "503",
+    "DL": "605",
+    "PY": "509",
+    "DT": "803",
+    "TG": "807",
+    "BP": "707",
+    "DNAI": "713",
+    "DB": "301",
+    "BDINH": "507",
+    "GL": "603",
+    "HT": "405",
+    "HD": "107",
+    "HP": "103",
+    "HY": "109",
+    "TB": "115",
+    "TTH": "411",
+    "LD": "703",
+    "DNO": "606",
+    "LS": "209",
+    "LCH": "302",
+    "LCA": "205",
+    "YB": "213",
+    "ND": "113",
+    "NB": "117",
+    "HNAM": "111",
+    "NA": "403",
+    "VP": "219",
+    "PT": "217",
+    "QNG": "505",
+    "KT": "601",
+    "QNI": "225",
+    "QB": "407",
+    "QT": "409",
+    "KH": "511",
+    "NT": "705",
+    "SL": "303",
+    "TN": "709",
+    "LA": "801",
+    "TNG": "215",
+    "BK": "207",
+    "TH": "401",
+    "TQ": "211",
+    "HG": "201",
+    "VL": "809",
+    "BTRE": "811",
+    "TV": "817",
+}
+
 _WHITESPACE_RE = re.compile(r"\s+")
 _NON_DIGIT_RE = re.compile(r"\D+")
+_NON_ALNUM_RE = re.compile(r"[^A-Z0-9]+")
 _CLEAN_ALPHA_RE = re.compile(r"[^A-Z0-9\s]")
 
 
@@ -99,6 +163,22 @@ def sanitize_id_number(raw_id: str | None) -> str:
     if not raw_id:
         return ""
     return _NON_DIGIT_RE.sub("", raw_id)[:12]
+
+
+def sanitize_identity_or_passport(raw_doc: str | None) -> str:
+    """
+    Sanitize document ID for GDT exit portal field `giayTo`
+    (supports 9-digit CMND, 12-digit CCCD, or alphanumeric US/VN Passport number).
+    """
+    if not raw_doc:
+        return ""
+    return _NON_ALNUM_RE.sub("", raw_doc.strip().upper())[:20]
+
+
+def get_gdt_cqt_code(province_code: str | None) -> str:
+    if not province_code:
+        return ""
+    return PROVINCE_TO_GDT_CQT.get(province_code.strip().upper(), "")
 
 
 def get_province_label(province_code: str | None) -> str:

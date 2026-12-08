@@ -1,13 +1,25 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Eraser, Shield, Type } from 'lucide-react'
+import { CheckCircle2, Eraser, ExternalLink, Server, Shield, Type } from 'lucide-react'
 import AuthorizationModal from './components/AuthorizationModal'
+import DirectExitCheckCard from './components/DirectExitCheckCard'
 import DocScanner from './components/DocScanner'
 import ResultCard from './components/ResultCard'
 import SearchForm from './components/SearchForm'
 import { getProvinceNameByCode } from './data/provinces'
 
-const API_BASE = import.meta.env.VITE_API_BASE_URL || ''
+const ENV_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 const DEMO_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+
+function resolveInitialApiBase() {
+  if (typeof window !== 'undefined') {
+    const params = new URLSearchParams(window.location.search)
+    const fromQuery = (params.get('api') || '').trim().replace(/\/+$/, '')
+    if (fromQuery.startsWith('https://') || fromQuery.startsWith('http://')) {
+      return fromQuery
+    }
+  }
+  return ENV_API_BASE
+}
 
 function createClientDemoCaptcha() {
   let code = ''
@@ -130,6 +142,11 @@ function buildClientDemoLookupResult({ fullName, provinceCode, oldId, demoScenar
 }
 
 export default function App() {
+  const [apiBase, setApiBase] = useState(resolveInitialApiBase)
+  const [customApiInput, setCustomApiInput] = useState(apiBase)
+  const [showServerSetup, setShowServerSetup] = useState(false)
+  const [backendConnected, setBackendConnected] = useState(false)
+
   const [extraLargeText, setExtraLargeText] = useState(false)
   const [demoMode, setDemoMode] = useState(false)
   const [demoScenario, setDemoScenario] = useState('CLEAR')
@@ -142,6 +159,7 @@ export default function App() {
   })
 
   const [captchaSession, setCaptchaSession] = useState(null)
+  const [exitCaptchaBundle, setExitCaptchaBundle] = useState(null)
   const [isCaptchaLoading, setIsCaptchaLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
@@ -154,11 +172,11 @@ export default function App() {
     document.documentElement.classList.toggle('font-extra-large', extraLargeText)
   }, [extraLargeText])
 
-  const fetchNewCaptcha = useCallback(async (useDemo = false) => {
+  const fetchNewCaptcha = useCallback(async (useDemo = false, overrideBase = apiBase) => {
     setIsCaptchaLoading(true)
     setFormError('')
     try {
-      const resp = await fetch(`${API_BASE}/api/captcha?demo=${useDemo ? 'true' : 'false'}`, {
+      const resp = await fetch(`${overrideBase}/api/captcha?demo=${useDemo ? 'true' : 'false'}`, {
         method: 'GET',
         cache: 'no-store',
       })
@@ -167,9 +185,11 @@ export default function App() {
         throw new Error('StaticHostNoBackend')
       }
       const data = await resp.json()
+      setBackendConnected(true)
       setCaptchaSession(data)
       setFormValues((prev) => ({ ...prev, captchaCode: '' }))
     } catch {
+      setBackendConnected(false)
       if (useDemo) {
         setCaptchaSession(createClientDemoCaptcha())
         setFormValues((prev) => ({ ...prev, captchaCode: '' }))
@@ -180,17 +200,26 @@ export default function App() {
           mode: 'UNAVAILABLE',
           upstream_reachable: false,
           notice:
-            'Phiên bản web tĩnh công khai hoặc đường truyền quốc tế hiện không kết nối trực tiếp tới máy chủ CAPTCHA của Tổng cục Thuế. Cô/chú có thể quét giấy tờ cũ ở Bước 1, mở trực tiếp trang Tổng cục Thuế bằng nút bên dưới, tạo Mẫu Giấy Ủy Quyền, hoặc mở Chế độ Mô phỏng để xem thử.',
+            'Trang tĩnh GitHub Pages cần gắn địa chỉ Máy chủ API Cầu nối Thuế (Render / Docker) để tải ảnh CAPTCHA thật từ Tổng cục Thuế. Bạn có thể bấm "Gắn Máy chủ Kết nối Thuế" ở góc trên hoặc dùng Chế độ Mô phỏng / mở cổng chính thức.',
         })
       }
     } finally {
       setIsCaptchaLoading(false)
     }
-  }, [])
+  }, [apiBase])
 
   useEffect(() => {
-    fetchNewCaptcha(demoMode)
-  }, [demoMode, fetchNewCaptcha])
+    fetchNewCaptcha(demoMode, apiBase)
+  }, [demoMode, apiBase, fetchNewCaptcha])
+
+  function handleApplyCustomApi(e) {
+    e.preventDefault()
+    const cleaned = customApiInput.trim().replace(/\/+$/, '')
+    setApiBase(cleaned)
+    setDemoMode(false)
+    setLookupResult(null)
+    setShowServerSetup(false)
+  }
 
   function handleChangeField(field, value) {
     setFormValues((prev) => ({ ...prev, [field]: value }))
@@ -239,7 +268,6 @@ export default function App() {
       return
     }
 
-    // Client-side Demo fallback when hosted on static GitHub Pages without FastAPI server
     if (captchaSession.mode === 'CLIENT_DEMO') {
       if (formValues.captchaCode.trim().toUpperCase() !== captchaSession.expected_code) {
         setCaptchaSession(createClientDemoCaptcha())
@@ -264,7 +292,7 @@ export default function App() {
 
     setIsSubmitting(true)
     try {
-      const resp = await fetch(`${API_BASE}/api/lookup`, {
+      const resp = await fetch(`${apiBase}/api/lookup`, {
         method: 'POST',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
@@ -296,6 +324,9 @@ export default function App() {
       }
 
       setLookupResult(data)
+      if (data?.exit_captcha_session) {
+        setExitCaptchaBundle(data.exit_captcha_session)
+      }
       await fetchNewCaptcha(demoMode)
 
       setTimeout(() => {
@@ -307,6 +338,45 @@ export default function App() {
     } finally {
       setIsSubmitting(false)
     }
+  }
+
+  function handleDirectExitResult(exitStatus, identifiers) {
+    setLookupResult((prev) => {
+      if (prev) {
+        return {
+          ...prev,
+          is_demo: false,
+          exit_status: exitStatus,
+        }
+      }
+      return {
+        is_demo: false,
+        normalized_query: {
+          full_name_unicode: formValues.fullName.trim().toUpperCase() || `Tra theo MST ${identifiers.mst || identifiers.docId}`,
+          province_label: getProvinceNameByCode(formValues.provinceCode) || 'Toàn bộ 63 Cơ quan thuế',
+        },
+        mst_count: identifiers.mst ? 1 : 0,
+        mst_records: identifiers.mst
+          ? [
+              {
+                mst: identifiers.mst,
+                taxpayer_name: formValues.fullName.trim().toUpperCase() || 'Tra cứu trực tiếp theo Mã số thuế',
+                tax_office: 'Đối chiếu toàn bộ 63 Cục Thuế trên gdt.gov.vn',
+                id_masked: identifiers.docId || '',
+                status: 'Đã đối chiếu trực tiếp cổng xuất cảnh',
+                is_demo: false,
+              },
+            ]
+          : [],
+        exit_status: exitStatus,
+        important_notice:
+          'Nếu bạn đã đổi sang tên tiếng Anh trên hộ chiếu Mỹ và không nhớ thông tin cũ, hệ thống tự động có thể không tìm thấy hồ sơ. Vui lòng xem hướng dẫn ủy quyền cho người thân kiểm tra trực tiếp tại Chi cục Thuế.',
+      }
+    })
+
+    setTimeout(() => {
+      resultAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 120)
   }
 
   function handleClearScreen() {
@@ -322,15 +392,40 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
+  const foundFirstMst = lookupResult?.mst_records?.[0]?.mst || ''
+  const shareableConnectedUrl =
+    typeof window !== 'undefined' && apiBase
+      ? `${window.location.origin}${window.location.pathname}?api=${encodeURIComponent(apiBase)}`
+      : ''
+
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Senior Accessibility & Zero-Retention Header */}
+      {/* Header */}
       <header className="border-b-2 border-paper-border bg-white">
         <div className="mx-auto max-w-3xl px-4 py-5 sm:px-6 sm:py-6">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-paper-border">
-            <div className="inline-flex items-center gap-2 text-base font-bold text-civic-navy">
-              <Shield className="h-5 w-5 shrink-0 text-emerald-800" aria-hidden="true" />
-              <span>Bảo mật Zero-Retention • Không lưu hồ sơ cá nhân</span>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="inline-flex items-center gap-2 text-base font-bold text-civic-navy">
+                <Shield className="h-5 w-5 shrink-0 text-emerald-800" aria-hidden="true" />
+                <span>Zero-Retention • Không lưu hồ sơ</span>
+              </div>
+
+              {backendConnected ? (
+                <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-100 border border-emerald-600 px-3 py-1 text-sm font-bold text-emerald-950">
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-800" aria-hidden="true" />
+                  <span>Đã kết nối trực tiếp Tổng cục Thuế (gdt.gov.vn)</span>
+                </span>
+              ) : (
+                <button
+                  id="btn-open-server-setup"
+                  type="button"
+                  onClick={() => setShowServerSetup((prev) => !prev)}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 border border-amber-600 px-3 py-1 text-sm font-bold text-amber-950 hover:bg-amber-200 transition"
+                >
+                  <Server className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>Gắn Máy chủ Kết nối Thuế</span>
+                </button>
+              )}
             </div>
 
             <button
@@ -345,19 +440,65 @@ export default function App() {
             </button>
           </div>
 
+          {showServerSetup && (
+            <div className="mt-4 rounded-xl border-2 border-civic-navy bg-civic-navySoft p-4 space-y-3">
+              <h2 className="text-lg font-bold text-civic-navy">
+                Kích hoạt Máy chủ Cầu nối Kết nối Trực tiếp Cổng Tổng cục Thuế (`gdt.gov.vn`)
+              </h2>
+              <p className="text-base text-civic-ink">
+                Do trình duyệt chặn gọi trực tiếp chéo tên miền (CORS) vào <code>gdt.gov.vn</code>, bạn cần bật máy chủ cầu nối Python FastAPI (miễn phí trên Render) rồi dán đường dẫn <code>https://...onrender.com</code> vào đây:
+              </p>
+              <div className="flex flex-wrap gap-3">
+                <a
+                  href="https://dashboard.render.com/blueprint/new?repo=https://github.com/CatVo-ai/vn-tax-check"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="civic-btn-secondary text-base min-h-[48px] py-2 border-civic-navy text-civic-navy"
+                >
+                  <span>1. Bấm tạo Máy chủ API miễn phí trên Render (1-Click)</span>
+                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
+                </a>
+              </div>
+              <form onSubmit={handleApplyCustomApi} className="flex flex-col sm:flex-row gap-2.5 pt-1">
+                <input
+                  type="url"
+                  placeholder="2. Dán URL máy chủ API (ví dụ: https://vn-tax-check-api.onrender.com)"
+                  value={customApiInput}
+                  onChange={(e) => setCustomApiInput(e.target.value)}
+                  className="civic-input flex-1 min-h-[50px] text-base"
+                />
+                <button type="submit" className="civic-btn-primary min-h-[50px] text-base px-5">
+                  Kết nối ngay
+                </button>
+              </form>
+            </div>
+          )}
+
+          {backendConnected && shareableConnectedUrl && (
+            <div className="mt-3 rounded-xl border border-emerald-500 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+              <span>Link chia sẻ đã gắn sẵn máy chủ kết nối trực tiếp Tổng cục Thuế:</span>
+              <button
+                type="button"
+                onClick={() => navigator.clipboard?.writeText(shareableConnectedUrl)}
+                className="font-bold underline"
+              >
+                Sao chép link chia sẻ cho bà con
+              </button>
+            </div>
+          )}
+
           <div className="mt-4">
             <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-civic-ink leading-snug">
               Kiểm Tra Tình Trạng Thuế &amp; Xuất Cảnh Cho Kiều Bào
             </h1>
             <p className="mt-2 text-lg text-civic-muted leading-relaxed">
-              Giúp bà con Việt kiều kiểm tra xem tên tiếng Việt và hồ sơ cũ tại Việt Nam có nằm trong danh sách
-              <strong> thông báo tạm hoãn hoặc sắp tạm hoãn xuất cảnh do nợ thuế</strong> hay không — ngay cả khi đã quên số CMND cũ.
+              Giúp bà con Việt kiều kiểm tra xem tên tiếng Việt, Mã số thuế, CMND cũ hoặc Số Hộ chiếu có nằm trong danh sách
+              <strong> thông báo tạm hoãn hoặc sắp tạm hoãn xuất cảnh do nợ thuế</strong> hay không.
             </p>
           </div>
         </div>
       </header>
 
-      {/* Single-Screen 3-Part Main Flow */}
       <main className="mx-auto w-full max-w-3xl flex-1 px-4 py-6 sm:px-6 sm:py-8 space-y-6">
         <DocScanner onExtracted={handleExtractedFromScanner} />
 
@@ -375,6 +516,16 @@ export default function App() {
           isSubmitting={isSubmitting}
           formError={formError}
         />
+
+        {backendConnected && !demoMode && (
+          <DirectExitCheckCard
+            apiBase={apiBase}
+            prefilledMst={foundFirstMst}
+            prefilledDocId={formValues.oldId}
+            initialExitSession={exitCaptchaBundle}
+            onExitResultReady={handleDirectExitResult}
+          />
+        )}
 
         <div ref={resultAnchorRef} className="space-y-4">
           <ResultCard
@@ -401,7 +552,7 @@ export default function App() {
       <footer className="border-t border-paper-border bg-white/80 mt-8">
         <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 text-base text-civic-muted space-y-2">
           <p>
-            <strong>Lưu ý pháp lý &amp; quyền riêng tư:</strong> Công cụ hỗ trợ tra cứu nguồn thông tin công khai từ Tổng cục Thuế Việt Nam, không đại diện cho cơ quan nhà nước. Mọi dữ liệu nhập chỉ xử lý tạm thời trên RAM trong một lượt yêu cầu và hủy ngay lập tức.
+            <strong>Lưu ý pháp lý &amp; quyền riêng tư:</strong> Công cụ hỗ trợ kết nối và tra cứu nguồn thông tin công khai từ Tổng cục Thuế Việt Nam (<code>tracuunnt.gdt.gov.vn</code> &amp; <code>www.gdt.gov.vn</code>), không đại diện cho cơ quan nhà nước. Mọi dữ liệu chỉ xử lý tạm thời trên RAM trong một lượt yêu cầu và hủy ngay lập tức.
           </p>
         </div>
       </footer>

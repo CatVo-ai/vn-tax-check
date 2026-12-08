@@ -6,14 +6,22 @@ from typing import Literal
 from fastapi import FastAPI, Query, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app.config import settings
-from app.services.captcha_session import create_human_captcha_session, session_store
-from app.services.exit_ban_lookup import check_exit_ban_portals
+from app.services.captcha_session import (
+    create_exit_portal_captcha_session,
+    create_human_captcha_session,
+    session_store,
+)
+from app.services.exit_ban_lookup import (
+    ExitCaptchaVerificationError,
+    build_demo_or_pending_exit_result,
+    submit_live_exit_portal_lookup,
+)
 from app.services.mst_lookup import (
     CaptchaVerificationError,
     UpstreamPortalError,
@@ -23,10 +31,11 @@ from app.utils.vn_text import (
     get_province_label,
     normalize_vn_name,
     sanitize_id_number,
+    sanitize_identity_or_passport,
     to_ascii_vn,
 )
 
-# Enforce Zero-Retention: silence HTTP access & httpx URL logs so no query or IP history is recorded
+# Enforce Zero-Retention: silence HTTP access & httpx URL logs
 logging.getLogger("uvicorn.access").disabled = True
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logging.getLogger("httpcore").setLevel(logging.WARNING)
@@ -54,7 +63,7 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(
     title=settings.app_name,
-    version=settings.version,
+    version="1.1.0",
     docs_url="/api/docs",
     openapi_url="/api/openapi.json",
     lifespan=lifespan,
@@ -73,9 +82,10 @@ async def rate_limit_handler(_request: Request, _exc: RateLimitExceeded) -> JSON
     )
 
 
+allow_all_origins = "*" in settings.cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
+    allow_origins=["*"] if allow_all_origins else settings.cors_origins,
     allow_credentials=False,
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "Accept"],
@@ -119,13 +129,35 @@ class TaxLookupRequest(BaseModel):
         return digits
 
 
+class DirectExitLookupRequest(BaseModel):
+    exit_session_id: str = Field(..., min_length=8, max_length=64)
+    mst: str | None = Field(default="", max_length=20)
+    id_or_passport: str | None = Field(default="", max_length=24)
+    captcha_xc: str = Field(..., min_length=1, max_length=12)
+    captcha_se: str | None = Field(default="", max_length=12)
+
+    @model_validator(mode="after")
+    def validate_at_least_one_identifier(self):
+        clean_mst = sanitize_id_number(self.mst)[:14]
+        clean_doc = sanitize_identity_or_passport(self.id_or_passport)
+        if not clean_mst and not clean_doc:
+            raise ValueError(
+                "Vui lòng nhập ít nhất Mã số thuế cá nhân hoặc Số giấy tờ (CMND / CCCD / Số Hộ chiếu) để tra cứu trên cổng Tổng cục Thuế."
+            )
+        self.mst = clean_mst
+        self.id_or_passport = clean_doc
+        return self
+
+
 @app.get("/api/health")
 async def health_check() -> dict:
     return {
         "status": "ok",
+        "version": "1.1.0",
         "privacy_policy": "zero-retention",
         "database": "none",
         "captcha_mode": "human-in-the-loop",
+        "gdt_connectors": ["mstcn.jsp", "wps/portal/Home/nt/xc", "wps/portal/Home/nt/se"],
         "official_portals": {
             "mst_lookup": settings.mst_lookup_urls[0],
             "exit_ban": settings.exit_ban_url,
@@ -139,10 +171,22 @@ async def health_check() -> dict:
 @limiter.limit(settings.captcha_rate_limit)
 async def get_captcha_challenge(
     request: Request,
-    demo: bool = Query(default=False, description="Bật chế độ mô phỏng giao diện khi cổng Thuế chặn IP quốc tế"),
+    demo: bool = Query(default=False),
 ) -> dict:
     del request
     return await create_human_captcha_session(demo=demo)
+
+
+@app.get("/api/exit-captcha")
+@limiter.limit(settings.captcha_rate_limit)
+async def get_exit_portal_captcha_challenge(request: Request) -> dict:
+    """
+    Fetch live CAPTCHA images from BOTH GDT WebSphere Exit Portals:
+      - /wps/portal/Home/nt/xc (Đã có thông báo xuất cảnh)
+      - /wps/portal/Home/nt/se (Thông báo sẽ tạm hoãn xuất cảnh)
+    """
+    del request
+    return await create_exit_portal_captcha_session()
 
 
 @app.post("/api/lookup")
@@ -175,13 +219,17 @@ async def perform_tax_and_exit_lookup(
             old_id=body.old_id,
         )
 
-        exit_check = await check_exit_ban_portals(
+        exit_info = build_demo_or_pending_exit_result(
             mst_records=mst_records,
             full_name=body.full_name,
-            old_id=body.old_id,
             is_demo=is_demo_mode,
             demo_scenario=body.demo_scenario,
         )
+
+        # In live mode, automatically pre-initialize the Step 3 GDT Exit Portal CAPTCHAs!
+        exit_captcha_bundle = None
+        if not is_demo_mode:
+            exit_captcha_bundle = await create_exit_portal_captcha_session()
 
         payload = {
             "is_demo": is_demo_mode,
@@ -193,7 +241,8 @@ async def perform_tax_and_exit_lookup(
             },
             "mst_count": len(mst_records),
             "mst_records": mst_records,
-            "exit_status": exit_check,
+            "exit_status": exit_info,
+            "exit_captcha_session": exit_captcha_bundle,
             "important_notice": (
                 "Nếu bạn đã đổi sang tên tiếng Anh trên hộ chiếu Mỹ và không nhớ thông tin cũ, "
                 "hệ thống tự động có thể không tìm thấy hồ sơ. Vui lòng xem hướng dẫn ủy quyền "
@@ -226,5 +275,50 @@ async def perform_tax_and_exit_lookup(
             },
         )
     finally:
-        # Explicitly drop sensitive references at end of request scope
         await session.aclose()
+
+
+@app.post("/api/exit-lookup")
+@limiter.limit(settings.lookup_rate_limit)
+async def perform_direct_exit_lookup(
+    request: Request,
+    body: DirectExitLookupRequest,
+) -> JSONResponse:
+    """
+    Direct Live Verification against www.gdt.gov.vn/wps/portal/Home/nt/xc & /nt/se
+    using MST (`tinCn`) and/or CMND / CCCD / Passport (`giayTo`) + human CAPTCHA.
+    """
+    del request
+    exit_sess = await session_store.pop_exit_session(body.exit_session_id)
+    if exit_sess is None:
+        fresh_exit = await create_exit_portal_captcha_session()
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": "EXIT_SESSION_EXPIRED",
+                "message": "Phiên mã xác nhận Cổng Xuất cảnh đã hết hạn (3 phút). Hệ thống đã tải mã mới bên dưới.",
+                "fresh_exit_captcha": fresh_exit,
+            },
+        )
+
+    try:
+        exit_result = await submit_live_exit_portal_lookup(
+            exit_session=exit_sess,
+            mst=body.mst,
+            id_or_passport=body.id_or_passport,
+            captcha_xc=body.captcha_xc,
+            captcha_se=body.captcha_se or "",
+        )
+        return JSONResponse(status_code=200, content={"exit_status": exit_result})
+    except ExitCaptchaVerificationError as exc:
+        fresh_exit = await create_exit_portal_captcha_session()
+        return JSONResponse(
+            status_code=400,
+            content={
+                "code": "INVALID_EXIT_CAPTCHA",
+                "message": str(exc),
+                "fresh_exit_captcha": fresh_exit,
+            },
+        )
+    finally:
+        await exit_sess.aclose()

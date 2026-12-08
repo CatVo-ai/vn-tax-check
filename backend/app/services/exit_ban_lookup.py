@@ -1,122 +1,281 @@
 import asyncio
 
-import httpx
 from bs4 import BeautifulSoup
 
 from app.config import settings
-from app.utils.vn_text import normalize_vn_name, sanitize_id_number, to_ascii_vn
+from app.services.captcha_session import EphemeralExitPortalSession, SingleExitPortalTarget
+from app.utils.vn_text import (
+    normalize_vn_name,
+    sanitize_id_number,
+    sanitize_identity_or_passport,
+    to_ascii_vn,
+)
 
 
-def _parse_exit_notice_table(
-    html: str,
-    source_type: str,
-    target_msts: set[str],
-    clean_id: str,
-    ascii_name: str,
-) -> tuple[bool, list[dict]]:
+class ExitCaptchaVerificationError(Exception):
+    """Raised when one of the human-entered CAPTCHA codes on gdt.gov.vn is rejected."""
+
+
+_EXIT_CAPTCHA_ERRORS = (
+    "MA XAC NHAN KHONG DUNG",
+    "SAI MA XAC NHAN",
+    "VUI LONG NHAP MA XAC NHAN",
+    "NHAP DUNG MA XAC NHAN",
+    "CAPTCHA KHONG DUNG",
+)
+
+
+def _parse_websphere_ckctn_results(html: str, source_type: str) -> dict:
     """
-    Parse public exit restriction / 30-day warning HTML tables from gdt.gov.vn.
-    Returns (has_searchable_content, matched_notices).
+    Parse the `<div class="ckCtn">` container returned by IBM WebSphere on
+    gdt.gov.vn/wps/portal/Home/nt/{xc|se} after human CAPTCHA submission.
     """
     soup = BeautifulSoup(html, "lxml")
-    tables = soup.find_all("table")
-    if not tables:
-        page_ascii = to_ascii_vn(soup.get_text(" ", strip=True))
-        searchable = "TAM HOAN XUAT CANH" in page_ascii or "THONG BAO" in page_ascii
-        return searchable, []
+    ctn = soup.find("div", class_="ckCtn")
+    scope = ctn if ctn is not None else (soup.find("form", {"id": "frm_dngtgt"}) or soup)
+    scope_text = scope.get_text(" ", strip=True)
+    scope_ascii = to_ascii_vn(scope_text)
 
-    matched: list[dict] = []
-    saw_data_table = False
+    # Also check any error span/div inside frm_dngtgt
+    frm = soup.find("form", {"id": "frm_dngtgt"})
+    frm_ascii = to_ascii_vn(frm.get_text(" ", strip=True)) if frm else scope_ascii
 
-    for table in tables:
-        table_ascii = to_ascii_vn(table.get_text(" ", strip=True))
-        if any(k in table_ascii for k in ("MA SO THUE", "SO THONG BAO", "NGUOI NOP THUE", "CO QUAN THUE")):
-            saw_data_table = True
+    for phrase in _EXIT_CAPTCHA_ERRORS:
+        if phrase in frm_ascii:
+            return {"captcha_invalid": True, "notices": [], "lifted_notices": []}
 
-        for row in table.find_all("tr"):
+    notices: list[dict] = []
+    lifted_notices: list[dict] = []
+
+    for table in scope.find_all("table"):
+        if "formTbl" in (table.get("class") or []):
+            continue
+
+        headers = [to_ascii_vn(th.get_text(" ", strip=True)) for th in table.find_all("th")]
+        rows = table.find_all("tr")
+        for row in rows:
             cells = [td.get_text(" ", strip=True) for td in row.find_all("td")]
             if len(cells) < 3:
                 continue
+            # Skip summary or empty placeholder rows ("Không tìm thấy dữ liệu")
+            joined_ascii = to_ascii_vn(" ".join(cells))
+            if "KHONG TIM THAY" in joined_ascii or "KHONG CO DU LIEU" in joined_ascii:
+                continue
 
-            row_joined = " | ".join(cells)
-            row_ascii = to_ascii_vn(row_joined)
+            # Map columns dynamically from <th> headers when available
+            col_map: dict[str, str] = {}
+            for idx, val in enumerate(cells):
+                hdr = headers[idx] if idx < len(headers) else f"COL_{idx}"
+                col_map[hdr] = val
 
-            mst_hit = next((m for m in target_msts if m and m in row_joined), None)
-            id_hit = bool(clean_id and len(clean_id) >= 9 and clean_id in row_joined)
-            # Only match by name alone when neither MST nor old_id exists AND full multi-word name appears
-            name_only_hit = bool(
-                not target_msts
-                and not clean_id
-                and ascii_name
-                and len(ascii_name.split()) >= 3
-                and f" {ascii_name} " in f" {row_ascii} "
-            )
+            def _pick(*keywords: str, fallback_idx: int = -1) -> str:
+                for hdr_key, cell_val in col_map.items():
+                    if any(kw in hdr_key for kw in keywords) and cell_val:
+                        return cell_val
+                if 0 <= fallback_idx < len(cells):
+                    return cells[fallback_idx]
+                return ""
 
-            if mst_hit or id_hit or name_only_hit:
-                matched.append(
-                    {
-                        "category": source_type,  # "RESTRICTED" | "WARNING_30D"
-                        "matched_by": (
-                            f"Mã số thuế {mst_hit}"
-                            if mst_hit
-                            else ("Số CMND/CCCD cũ" if id_hit else "Trùng khớp Họ và tên (cần đối chiếu thêm)")
-                        ),
-                        "notice_number": cells[1] if len(cells) > 1 else cells[0],
-                        "issue_date": cells[2] if len(cells) > 2 else "Chưa rõ ngày",
-                        "tax_office": cells[3] if len(cells) > 3 else "Cơ quan thuế ban hành",
-                        "note": cells[-1] if len(cells) > 4 else "Xem chi tiết trên cổng Tổng cục Thuế",
-                        "is_demo": False,
-                    }
-                )
+            notice_no = _pick("SO THONG BAO", "SO TB", "SO VB", fallback_idx=1)
+            issue_date = _pick("NGAY", fallback_idx=2)
+            tax_office = _pick("CO QUAN THUE", "CQT", fallback_idx=3)
+            taxpayer = _pick("TEN", "NGUOI NOP THUE", "NNT", fallback_idx=1)
+            mst_val = _pick("MA SO THUE", "MST")
+            notice_kind = _pick("LOAI", "GHI CHU", "NOI DUNG", fallback_idx=len(cells) - 1)
 
-    return saw_data_table, matched
-
-
-async def _query_single_exit_portal(
-    client: httpx.AsyncClient,
-    url: str,
-    source_type: str,
-    target_msts: set[str],
-    clean_id: str,
-    ascii_name: str,
-) -> dict:
-    try:
-        # Attempt GET on the public portal listing / search view
-        resp = await client.get(url)
-        if resp.status_code >= 400:
-            return {
-                "source_type": source_type,
-                "url": url,
-                "reachable": False,
-                "searchable": False,
-                "notices": [],
+            is_lifted = "HUY BO" in to_ascii_vn(notice_kind) or "HUY TAM HOAN" in joined_ascii
+            record = {
+                "category": "LIFTED" if is_lifted else source_type,
+                "matched_by": f"MST {mst_val}" if mst_val else "Tra cứu trực tiếp Cổng Tổng cục Thuế",
+                "taxpayer_name": taxpayer,
+                "notice_number": notice_no or cells[1],
+                "issue_date": issue_date or "Theo hồ sơ CQT",
+                "tax_office": tax_office or "Cơ quan thuế quản lý",
+                "note": notice_kind or "Thông báo công khai trên hệ thống Tổng cục Thuế",
+                "is_demo": False,
             }
+            if is_lifted:
+                lifted_notices.append(record)
+            else:
+                notices.append(record)
 
-        searchable, notices = _parse_exit_notice_table(
-            html=resp.text,
-            source_type=source_type,
-            target_msts=target_msts,
-            clean_id=clean_id,
-            ascii_name=ascii_name,
+    return {
+        "captcha_invalid": False,
+        "notices": notices,
+        "lifted_notices": lifted_notices,
+    }
+
+
+async def _post_single_websphere_portal(
+    target: SingleExitPortalTarget | None,
+    source_type: str,
+    mst: str,
+    doc_id: str,
+    captcha_code: str,
+) -> dict:
+    if target is None or not captcha_code.strip():
+        return {"skipped": True, "reachable": False, "captcha_invalid": False, "notices": [], "lifted_notices": []}
+
+    payload = {
+        "loaiTbThxc": target.loai_tb_thxc,
+        "cmd": "search",
+        "cqt": "",  # "" = Tất cả 63 cơ quan thuế trên toàn quốc
+        "tin": "",
+        "tinCn": mst,
+        "giayTo": doc_id,
+        "captcha": captcha_code.strip(),
+        "pageNumber": "1",
+    }
+    try:
+        resp = await target.client.post(
+            target.search_action_url,
+            data=payload,
+            headers={
+                "Referer": target.page_url,
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
         )
+        if resp.status_code >= 400:
+            return {"skipped": False, "reachable": False, "captcha_invalid": False, "notices": [], "lifted_notices": []}
+
+        parsed = _parse_websphere_ckctn_results(resp.text, source_type=source_type)
         return {
-            "source_type": source_type,
-            "url": url,
+            "skipped": False,
             "reachable": True,
-            "searchable": searchable,
-            "notices": notices,
+            **parsed,
         }
     except Exception:
+        return {"skipped": False, "reachable": False, "captcha_invalid": False, "notices": [], "lifted_notices": []}
+
+
+async def submit_live_exit_portal_lookup(
+    exit_session: EphemeralExitPortalSession,
+    mst: str | None,
+    id_or_passport: str | None,
+    captcha_xc: str,
+    captcha_se: str = "",
+) -> dict:
+    """
+    Submit human-entered CAPTCHAs directly to live IBM WebSphere portals:
+      - gdt.gov.vn/wps/portal/Home/nt/xc (Đã có thông báo xuất cảnh)
+      - gdt.gov.vn/wps/portal/Home/nt/se (Thông báo sẽ tạm hoãn xuất cảnh)
+    Destroys all RAM sessions immediately upon completion (Zero-Retention).
+    """
+    clean_mst = sanitize_id_number(mst)[:14] if mst else ""
+    clean_doc = sanitize_identity_or_passport(id_or_passport)
+
+    try:
+        xc_res, se_res = await asyncio.gather(
+            _post_single_websphere_portal(
+                target=exit_session.xc_target,
+                source_type="RESTRICTED",
+                mst=clean_mst,
+                doc_id=clean_doc,
+                captcha_code=captcha_xc,
+            ),
+            _post_single_websphere_portal(
+                target=exit_session.se_target,
+                source_type="WARNING_30D",
+                mst=clean_mst,
+                doc_id=clean_doc,
+                captcha_code=captcha_se,
+            ),
+        )
+
+        if xc_res.get("captcha_invalid") or se_res.get("captcha_invalid"):
+            which = []
+            if xc_res.get("captcha_invalid"):
+                which.append("Cổng Tạm hoãn xuất cảnh (Hình A)")
+            if se_res.get("captcha_invalid"):
+                which.append("Cổng Sắp tạm hoãn (Hình B)")
+            raise ExitCaptchaVerificationError(
+                f"Mã xác nhận tại {', '.join(which)} chưa đúng. Hệ thống đã tải ảnh mã mới để cô/chú nhập lại."
+            )
+
+        active_bans = xc_res.get("notices", [])
+        warnings_30d = se_res.get("notices", [])
+        lifted = xc_res.get("lifted_notices", [])
+        checked_se = not se_res.get("skipped") and se_res.get("reachable")
+        checked_xc = not xc_res.get("skipped") and xc_res.get("reachable")
+
+        if active_bans:
+            status = "RESTRICTED"
+            title = "Kết quả trực tiếp từ Tổng cục Thuế: Có thông báo tạm hoãn xuất cảnh"
+            msg = "Hệ thống Tổng cục Thuế (gdt.gov.vn) ghi nhận thông báo tạm hoãn / gia hạn tạm hoãn xuất cảnh khớp với thông tin tra cứu."
+        elif warnings_30d:
+            status = "WARNING_30D"
+            title = "Kết quả trực tiếp từ Tổng cục Thuế: Có thông báo sẽ tạm hoãn xuất cảnh"
+            msg = "Hệ thống Tổng cục Thuế (gdt.gov.vn) ghi nhận thông báo đôn đốc / sẽ áp dụng tạm hoãn xuất cảnh."
+        elif checked_xc:
+            status = "CLEAR"
+            if lifted:
+                title = "Đã có thông báo HỦY BỎ tạm hoãn xuất cảnh trên cổng Tổng cục Thuế"
+                msg = "Hồ sơ từng có thông báo trước đây nhưng đã có thông báo hủy bỏ tạm hoãn xuất cảnh."
+            elif checked_se:
+                title = "Kết quả trực tiếp từ Tổng cục Thuế: Không có thông báo trên cả 2 danh sách"
+                msg = (
+                    "Đã đối chiếu trực tiếp với hệ thống Tổng cục Thuế (gdt.gov.vn) trên toàn bộ 63 Cơ quan thuế: "
+                    "không có thông báo tạm hoãn hoặc sắp tạm hoãn xuất cảnh cho thông tin này."
+                )
+            else:
+                title = "Kết quả trực tiếp từ Tổng cục Thuế: Không có thông báo tạm hoãn xuất cảnh"
+                msg = "Đã đối chiếu trực tiếp danh sách tạm hoãn xuất cảnh trên gdt.gov.vn: không tìm thấy thông báo hạn chế."
+        else:
+            status = "MANUAL_CHECK_NEEDED"
+            title = "Không nhận được phản hồi đầy đủ từ máy chủ Tổng cục Thuế"
+            msg = "Kết nối tới gdt.gov.vn bị ngắt quãng. Cô/chú vui lòng thử lại hoặc bấm mở cổng chính thức bên dưới."
+
         return {
-            "source_type": source_type,
-            "url": url,
-            "reachable": False,
-            "searchable": False,
+            "overall_status": status,
+            "portal_verified": bool(checked_xc),
+            "checked_portals": {
+                "exit_ban_xc": bool(checked_xc),
+                "exit_warning_se": bool(checked_se),
+            },
+            "is_demo": False,
+            "summary_title": title,
+            "summary_message": msg,
+            "notices": active_bans + warnings_30d + lifted,
+            "official_portals": {
+                "exit_ban": settings.exit_ban_url,
+                "exit_warning": settings.exit_warning_url,
+                "etax": settings.etax_portal_url,
+            },
+        }
+    finally:
+        await exit_session.aclose()
+
+
+def build_demo_or_pending_exit_result(
+    mst_records: list[dict],
+    full_name: str,
+    is_demo: bool = False,
+    demo_scenario: str = "CLEAR",
+) -> dict:
+    if not is_demo:
+        has_mst = bool(mst_records)
+        return {
+            "overall_status": "MANUAL_CHECK_NEEDED",
+            "portal_verified": False,
+            "requires_exit_captcha": True,
+            "is_demo": False,
+            "summary_title": (
+                "Đã tìm thấy Mã số thuế từ Tổng cục Thuế — Mời cô/chú nhập tiếp Mã xác nhận Xuất cảnh ở Bước 3"
+                if has_mst
+                else "Chưa tìm thấy MST ở Bước 2 — Cô/chú vẫn có thể tra trực tiếp Cổng Xuất cảnh bằng Số CMND / Hộ chiếu ở Bước 3"
+            ),
+            "summary_message": (
+                "Cổng công khai Tạm hoãn xuất cảnh (www.gdt.gov.vn) có mã xác nhận CAPTCHA riêng. "
+                "Hệ thống đã tự động điền sẵn Mã số thuế / Số giấy tờ xuống Bước 3 bên dưới để cô/chú nhập mã và tra trực tiếp."
+            ),
             "notices": [],
+            "official_portals": {
+                "exit_ban": settings.exit_ban_url,
+                "exit_warning": settings.exit_warning_url,
+                "etax": settings.etax_portal_url,
+            },
         }
 
-
-def _build_demo_exit_result(demo_scenario: str, mst_records: list[dict], full_name: str) -> dict:
     mst = mst_records[0]["mst"] if mst_records else "8049271635"
     office = mst_records[0]["tax_office"] if mst_records else "Cục Thuế TP. Hồ Chí Minh"
     scenario = (demo_scenario or "CLEAR").upper()
@@ -138,7 +297,7 @@ def _build_demo_exit_result(demo_scenario: str, mst_records: list[dict], full_na
                     "notice_number": "TB-1482/TB-CTTPHCM (Mô phỏng)",
                     "issue_date": "12/10/2026",
                     "tax_office": office,
-                    "note": "Tạm hoãn xuất cảnh do chưa hoàn thành nghĩa vụ nộp thuế TNCN / lệ phí trước bạ — [DỮ LIỆU MÔ PHỎNG]",
+                    "note": "Tạm hoãn xuất cảnh do chưa hoàn thành nghĩa vụ nộp thuế — [DỮ LIỆU MÔ PHỎNG]",
                     "is_demo": True,
                 }
             ],
@@ -187,95 +346,6 @@ def _build_demo_exit_result(demo_scenario: str, mst_records: list[dict], full_na
             "thông báo tạm hoãn xuất cảnh và cảnh báo 30 ngày."
         ),
         "notices": [],
-        "official_portals": {
-            "exit_ban": settings.exit_ban_url,
-            "exit_warning": settings.exit_warning_url,
-            "etax": settings.etax_portal_url,
-        },
-    }
-
-
-async def check_exit_ban_portals(
-    mst_records: list[dict],
-    full_name: str,
-    old_id: str | None = None,
-    is_demo: bool = False,
-    demo_scenario: str = "CLEAR",
-) -> dict:
-    """
-    Flow B: Concurrently query the two public GDT portals (asyncio.gather):
-      1. Already issued exit suspension (/wps/portal/Home/nt/xc)
-      2. Upcoming 30-day exit suspension warning (/wps/portal/Home/nt/se)
-    """
-    if is_demo:
-        return _build_demo_exit_result(demo_scenario, mst_records, full_name)
-
-    target_msts = {rec["mst"].strip() for rec in mst_records if rec.get("mst")}
-    clean_id = sanitize_id_number(old_id)
-    ascii_name = to_ascii_vn(full_name)
-
-    headers = {
-        "User-Agent": settings.default_user_agent,
-        "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-        "Accept-Language": "vi-VN,vi;q=0.9,en-US;q=0.8",
-    }
-
-    async with httpx.AsyncClient(
-        headers=headers,
-        follow_redirects=True,
-        timeout=httpx.Timeout(settings.upstream_timeout_seconds),
-    ) as client:
-        ban_res, warn_res = await asyncio.gather(
-            _query_single_exit_portal(
-                client=client,
-                url=settings.exit_ban_url,
-                source_type="RESTRICTED",
-                target_msts=target_msts,
-                clean_id=clean_id,
-                ascii_name=ascii_name,
-            ),
-            _query_single_exit_portal(
-                client=client,
-                url=settings.exit_warning_url,
-                source_type="WARNING_30D",
-                target_msts=target_msts,
-                clean_id=clean_id,
-                ascii_name=ascii_name,
-            ),
-        )
-
-    all_notices = ban_res["notices"] + warn_res["notices"]
-    both_reachable = ban_res["reachable"] and warn_res["reachable"]
-    both_searchable = ban_res["searchable"] and warn_res["searchable"]
-
-    if ban_res["notices"]:
-        status = "RESTRICTED"
-        title = "Phát hiện thông báo tạm hoãn xuất cảnh"
-        msg = "Tìm thấy thông tin trùng khớp trong danh sách thông báo tạm hoãn xuất cảnh công khai của Tổng cục Thuế."
-    elif warn_res["notices"]:
-        status = "WARNING_30D"
-        title = "Có cảnh báo đôn đốc / sắp tạm hoãn xuất cảnh"
-        msg = "Tìm thấy thông tin trùng khớp trong danh sách cảnh báo trước khi áp dụng tạm hoãn xuất cảnh."
-    elif both_reachable and both_searchable:
-        status = "CLEAR"
-        title = "Không tìm thấy trong danh sách công khai"
-        msg = "Hiện không thấy Mã số thuế / thông tin này xuất hiện trong bảng công khai tạm hoãn hoặc sắp tạm hoãn xuất cảnh."
-    else:
-        # Honest fallback when IBM WebSphere Portal on gdt.gov.vn blocks overseas IP or requires portal form post
-        status = "MANUAL_CHECK_NEEDED"
-        title = "Đã tìm xong MST — Cần bấm mở trang Công khai Xuất cảnh để xác nhận trực tiếp"
-        msg = (
-            "Cổng WebSphere công khai thông báo xuất cảnh của Tổng cục Thuế yêu cầu truy cập trực tiếp trên trình duyệt "
-            "hoặc đang giới hạn kết nối từ máy chủ ngoài Việt Nam. Cô/chú vui lòng dùng Mã số thuế vừa tìm được để dán kiểm tra trực tiếp bằng nút bên dưới."
-        )
-
-    return {
-        "overall_status": status,
-        "portal_verified": bool(both_reachable and both_searchable),
-        "is_demo": False,
-        "summary_title": title,
-        "summary_message": msg,
-        "notices": all_notices,
         "official_portals": {
             "exit_ban": settings.exit_ban_url,
             "exit_warning": settings.exit_warning_url,
