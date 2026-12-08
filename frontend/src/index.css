@@ -1,0 +1,157 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    --bg-paper: #f7f4ec;
+    --bg-paper-deep: #efeade;
+    --surface-card: #ffffff;
+    --border-stone: #cfc7b5;
+    --ink-primary: #132030;
+    --ink-secondary: #3b4b61;
+    --brand-navy: #153969;
+    --brand-navy-hover: #0e294d;
+    --focus-amber: #c97a00;
+  }
+
+  html {
+    font-family: "Be Vietnam Pro", system-ui, -apple-system, sans-serif;
+    font-size: 100%;
+    color: var(--ink-primary);
+    background-color: var(--bg-paper);
+    scroll-behavior: smooth;
+  }
+
+  html.font-extra-large {
+    font-size: 114%;
+  }
+
+  body {
+    min-height: 100vh;
+    font-size: 1.125rem; /* Minimum 18px base text */
+    line-height: 1.65;
+    background-color: var(--bg-paper);
+    background-image: radial-gradient(
+      rgba(21, 57, 105, 0.035) 1px,
+      transparent 0
+    );
+    background-size: 28px 28px;
+  }
+
+  *:focus-visible {
+    outline: 3px solid var(--focus-amber);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  .civic-card {
+    background-color: var(--surface-card);
+    border: 1.5px solid var(--border-stone);
+    border-radius: 1rem;
+    box-shadow:
+      0 2px 5px rgba(19, 32, 48, 0.04),
+      0 12px 28px rgba(19, 32, 48, 0.055);
+  }
+
+  .civic-input {
+    width: 100%;
+    min-height: 60px;
+    padding: 0.875rem 1.125rem;
+    font-size: 1.2rem;
+    line-height: 1.45;
+    color: var(--ink-primary);
+    background-color: #ffffff;
+    border: 2px solid #9aa7b8;
+    border-radius: 0.875rem;
+    transition: border-color 150ms ease, box-shadow 150ms ease;
+  }
+
+  .civic-input::placeholder {
+    color: #6b7a8f;
+  }
+
+  .civic-input:hover {
+    border-color: #5b6e87;
+  }
+
+  .civic-input:focus {
+    outline: none;
+    border-color: var(--brand-navy);
+    box-shadow: 0 0 0 4px rgba(21, 57, 105, 0.16);
+  }
+
+  .civic-btn-primary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.625rem;
+    min-height: 60px;
+    padding: 0.875rem 1.5rem;
+    font-size: 1.1875rem;
+    font-weight: 700;
+    color: #ffffff;
+    background-color: var(--brand-navy);
+    border: 2px solid var(--brand-navy);
+    border-radius: 0.875rem;
+    box-shadow: 0 4px 12px rgba(21, 57, 105, 0.22);
+    transition: background-color 160ms ease, transform 120ms ease, box-shadow 160ms ease;
+  }
+
+  .civic-btn-primary:hover:not(:disabled) {
+    background-color: var(--brand-navy-hover);
+    border-color: var(--brand-navy-hover);
+    box-shadow: 0 6px 16px rgba(14, 41, 77, 0.28);
+  }
+
+  .civic-btn-primary:active:not(:disabled) {
+    transform: translateY(1px);
+  }
+
+  .civic-btn-primary:disabled {
+    opacity: 0.62;
+    cursor: not-allowed;
+  }
+
+  .civic-btn-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 56px;
+    padding: 0.75rem 1.25rem;
+    font-size: 1.125rem;
+    font-weight: 600;
+    color: var(--ink-primary);
+    background-color: #fbf9f4;
+    border: 2px solid #adb7c4;
+    border-radius: 0.875rem;
+    transition: background-color 150ms ease, border-color 150ms ease;
+  }
+
+  .civic-btn-secondary:hover:not(:disabled) {
+    background-color: #eef3f9;
+    border-color: var(--brand-navy);
+  }
+}
+
+@media print {
+  body * {
+    visibility: hidden;
+  }
+  #printable-poa-sheet,
+  #printable-poa-sheet * {
+    visibility: visible;
+  }
+  #printable-poa-sheet {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 100%;
+    padding: 0.5in;
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-size: 12pt !important;
+  }
+}

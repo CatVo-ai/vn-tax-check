@@ -1,0 +1,34 @@
+services:
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: vn-tax-check-backend
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32M,noexec,nosuid
+    environment:
+      - CAPTCHA_TTL_SECONDS=180
+      - MAX_EPHEMERAL_SESSIONS=250
+      - UPSTREAM_TIMEOUT_SECONDS=10.0
+      - CAPTCHA_RATE_LIMIT=20/minute
+      - LOOKUP_RATE_LIMIT=10/minute
+      - CORS_ORIGINS=http://localhost:8080,http://127.0.0.1:8080,http://localhost:5173
+    logging:
+      driver: "none"
+    expose:
+      - "8000"
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: vn-tax-check-frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    logging:
+      driver: "none"
+    ports:
+      - "8080:80"

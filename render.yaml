@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: vn-tax-check-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: ./backend
+    plan: free
+    envVars:
+      - key: CAPTCHA_TTL_SECONDS
+        value: "180"
+      - key: CORS_ORIGINS
+        value: "*"
+
+  - type: web
+    name: vn-tax-check-web
+    runtime: static
+    rootDir: frontend
+    buildCommand: npm install && npm run build
+    staticPublishPath: dist
+    envVars:
+      - key: VITE_API_BASE_URL
+        fromService:
+          type: web
+          name: vn-tax-check-api
+          envVarKey: RENDER_EXTERNAL_URL
