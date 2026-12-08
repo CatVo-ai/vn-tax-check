@@ -6,6 +6,7 @@ from app.utils.vn_text import (
     get_province_label,
     normalize_vn_name,
     sanitize_id_number,
+    sanitize_identity_or_passport,
     score_taxpayer_match,
     to_ascii_vn,
 )
@@ -190,18 +191,19 @@ async def lookup_mst_by_cmnd(
     use_cccd_as_mst: bool = False,
 ) -> tuple[list[dict], str]:
     """
-    Retrieve Personal Tax ID (MST) from 9-digit CMND or 12-digit CCCD via
-    tracuunnt.gdt.gov.vn/tcnnt/mstcn.jsp using human-entered CAPTCHA.
+    Retrieve Personal Tax ID (MST) from 9-digit CMND, 12-digit CCCD, or Old Passport number
+    via tracuunnt.gdt.gov.vn/tcnnt/mstcn.jsp using human-entered CAPTCHA.
     """
     cleaned_captcha = (captcha_code or "").strip()
     if not cleaned_captcha:
         await session.aclose()
         raise CaptchaVerificationError("Cô/chú vui lòng nhập mã xác nhận hiển thị trong ảnh.")
 
-    digits_id = sanitize_id_number(cmnd_or_cccd)
-    if len(digits_id) not in (9, 12):
+    clean_doc = sanitize_identity_or_passport(cmnd_or_cccd)
+    is_pure_digits = clean_doc.isdigit()
+    if not clean_doc or (is_pure_digits and len(clean_doc) not in (9, 12)) or (not is_pure_digits and not (6 <= len(clean_doc) <= 15)):
         await session.aclose()
-        raise ValueError("Số CMND cần đúng 9 chữ số hoặc CCCD đúng 12 chữ số.")
+        raise ValueError("Vui lòng nhập Số CMND (9 số), CCCD (12 số) hoặc Số Hộ chiếu cũ (6–15 ký tự chữ và số).")
 
     try:
         if session.mode == "DEMO":
@@ -209,7 +211,7 @@ async def lookup_mst_by_cmnd(
                 raise CaptchaVerificationError(
                     "Mã xác nhận mô phỏng chưa khớp. Hệ thống đã tạo mã mới để cô/chú nhập lại."
                 )
-            return _build_demo_records(full_name, province_code, digits_id), ""
+            return _build_demo_records(full_name, province_code, clean_doc), ""
 
         if session.client is None:
             raise CaptchaVerificationError(
@@ -219,16 +221,15 @@ async def lookup_mst_by_cmnd(
         clean_name = normalize_vn_name(full_name)
         province_hint = get_province_label(province_code).split("(")[0].strip()
 
-        # Submit `cmt` (for 9-digit CMND or 12-digit CCCD linked to 10-digit MST),
-        # or `mst` when explicitly querying 12-digit personal identification tax code (Circular 86)
+        use_as_mst = bool(use_cccd_as_mst and is_pure_digits and len(clean_doc) == 12)
         payload = dict(session.hidden_fields)
         payload.update(
             {
                 "cm": payload.get("cm", "cm"),
-                "mst": digits_id if (use_cccd_as_mst and len(digits_id) == 12) else "",
+                "mst": clean_doc if use_as_mst else "",
                 "fullname": clean_name,
                 "address": province_hint,
-                "cmt": "" if (use_cccd_as_mst and len(digits_id) == 12) else digits_id,
+                "cmt": "" if use_as_mst else clean_doc,
                 "captcha": cleaned_captcha,
             }
         )

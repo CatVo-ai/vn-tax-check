@@ -180,6 +180,9 @@ export default function App() {
   const [formError, setFormError] = useState('')
   const [lookupResult, setLookupResult] = useState(null)
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
+  const [extractedPassportNo, setExtractedPassportNo] = useState('')
+  const [extractedCmndFromPassport, setExtractedCmndFromPassport] = useState('')
+  const [mstFinderOpenSignal, setMstFinderOpenSignal] = useState(0)
 
   const resultAnchorRef = useRef(null)
 
@@ -255,6 +258,15 @@ export default function App() {
       oldId: parsed.oldId || prev.oldId,
       provinceCode: parsed.provinceCode || prev.provinceCode,
     }))
+    if (parsed.passportNo) {
+      setExtractedPassportNo(parsed.passportNo)
+    }
+    if (parsed.cmnd) {
+      setExtractedCmndFromPassport(parsed.cmnd)
+    }
+    if (parsed.cmnd || parsed.passportNo) {
+      setMstFinderOpenSignal((n) => n + 1)
+    }
   }
 
   function handleToggleDemoMode(nextDemo) {
@@ -409,6 +421,8 @@ export default function App() {
       captchaSeCode: '',
     })
     setLookupResult(null)
+    setExtractedPassportNo('')
+    setExtractedCmndFromPassport('')
     setFormError('')
     fetchNewCaptcha(demoMode)
     window.scrollTo({ top: 0, behavior: 'smooth' })
@@ -522,6 +536,9 @@ export default function App() {
           apiVersion={apiVersion}
           demoMode={demoMode}
           cmndValue={formValues.oldId}
+          extractedPassportNo={extractedPassportNo}
+          extractedCmndFromPassport={extractedCmndFromPassport}
+          forceOpenSignal={mstFinderOpenSignal}
           fullName={formValues.fullName}
           provinceCode={formValues.provinceCode}
           onChangeCmnd={(val) => handleChangeField('oldId', val)}

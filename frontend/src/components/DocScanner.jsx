@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react'
-import { Camera, CheckCircle2, FileText, Lock, RefreshCw, Sparkles, X } from 'lucide-react'
+import { BookOpen, Camera, CheckCircle2, FileText, Lock, RefreshCw, Sparkles, X } from 'lucide-react'
 import { createWorker } from 'tesseract.js'
 import { ALL_PROVINCES } from '../data/provinces'
 
@@ -16,6 +16,7 @@ const EXCLUDED_HEADER_WORDS = [
   'CỘNG HÒA', 'CONG HOA', 'XÃ HỘI', 'XA HOI', 'ĐỘC LẬP', 'DOC LAP',
   'CHỨNG MINH', 'CHUNG MINH', 'NHÂN DÂN', 'NHAN DAN', 'CĂN CƯỚC', 'CAN CUOC',
   'GIẤY KHAI SINH', 'GIAY KHAI SINH', 'GIẤY PHÉP', 'GIAY PHEP', 'SỔ HỘ KHẨU',
+  'HỘ CHIẾU', 'HO CHIEU', 'PASSPORT', 'SOCIALIST', 'REPUBLIC',
 ]
 
 function preprocessImageToCanvas(imgElement) {
@@ -30,7 +31,6 @@ function preprocessImageToCanvas(imgElement) {
   const ctx = canvas.getContext('2d')
   ctx.drawImage(imgElement, 0, 0, width, height)
 
-  // Boost contrast on aged/yellowed paper documents locally in RAM
   const imageData = ctx.getImageData(0, 0, width, height)
   const data = imageData.data
   for (let i = 0; i < data.length; i += 4) {
@@ -75,26 +75,146 @@ function createSampleOldIdCanvas() {
   return canvas
 }
 
+function createSampleOldPassportCanvas() {
+  const canvas = document.createElement('canvas')
+  canvas.width = 980
+  canvas.height = 640
+  const ctx = canvas.getContext('2d')
+
+  ctx.fillStyle = '#F3F6EE'
+  ctx.fillRect(0, 0, canvas.width, canvas.height)
+  ctx.strokeStyle = '#3B5E4A'
+  ctx.lineWidth = 5
+  ctx.strokeRect(16, 16, canvas.width - 32, canvas.height - 32)
+
+  ctx.fillStyle = '#1A3E2C'
+  ctx.font = 'bold 23px sans-serif'
+  ctx.fillText('CỘNG HÒA XÃ HỘI CHỦ NGHĨA VIỆT NAM / SOCIALIST REPUBLIC OF VIET NAM', 62, 62)
+  ctx.font = 'bold 30px sans-serif'
+  ctx.fillText('HỘ CHIẾU / PASSPORT (MẪU HỘ CHIẾU CŨ)', 62, 108)
+
+  ctx.fillStyle = '#111827'
+  ctx.font = 'bold 27px monospace'
+  ctx.fillText('Số hộ chiếu / Passport No: B1849263', 62, 164)
+
+  ctx.font = '26px sans-serif'
+  ctx.fillText('Họ và tên / Full name: NGUYỄN VĂN MINH', 62, 220)
+  ctx.fillText('Ngày sinh / Date of birth: 14/05/1961', 62, 272)
+  ctx.fillText('Nơi sinh / Place of birth: TP. HỒ CHÍ MINH', 62, 324)
+
+  // Key field on old green Vietnamese passports: printed CMND / ID card No!
+  ctx.font = 'bold 27px monospace'
+  ctx.fillText('Số giấy CMND / ID card No: 023489517', 62, 382)
+
+  // ICAO TD3 2-line MRZ at bottom of Vietnamese passport (contains Name, Passport No, AND 9-digit CMND in Personal No)
+  ctx.fillStyle = '#FFFFFF'
+  ctx.fillRect(36, 462, canvas.width - 72, 134)
+  ctx.fillStyle = '#0F172A'
+  ctx.font = 'bold 25px monospace'
+  ctx.fillText('P<VNMNGUYEN<<VAN<MINH<<<<<<<<<<<<<<<<<<<<<<<', 48, 514)
+  ctx.fillText('B1849263<1VNM6105148M2405142023489517<<<<<84', 48, 566)
+
+  return canvas
+}
+
+function parsePassportMrz(lines) {
+  let mrzName = ''
+  let mrzPassport = ''
+  let mrzCmnd = ''
+
+  const compactLines = lines.map((l) => l.replace(/\s+/g, '').toUpperCase())
+  for (let i = 0; i < compactLines.length; i += 1) {
+    const line = compactLines[i]
+    // MRZ Line 1: P<VNM...
+    const pIdx = line.indexOf('P<VNM')
+    if (pIdx !== -1) {
+      const namePart = line.slice(pIdx + 5).replace(/[^A-Z<]/g, '')
+      const cleanedName = namePart
+        .split('<')
+        .filter(Boolean)
+        .join(' ')
+        .trim()
+      if (cleanedName.split(' ').length >= 2) {
+        mrzName = cleanedName
+      }
+    }
+
+    // MRZ Line 2: e.g. B1849263<1VNM6105148M2405142023489517<<<<<84
+    const vnmIdx = line.indexOf('VNM')
+    if (vnmIdx >= 8 && vnmIdx <= 13 && !line.startsWith('P<')) {
+      const rawPass = line.slice(0, 9).replace(/</g, '')
+      if (/^[A-Z][0-9]{7,8}$/.test(rawPass)) {
+        mrzPassport = rawPass
+      }
+      // Personal Number field in ICAO TD3 starts around index 28..42 (after sex + 6-digit expiry + check digit)
+      const tail = line.slice(vnmIdx + 17).replace(/</g, '')
+      const cccdInMrz = tail.match(/0\d{11}/)
+      const cmndInMrz = tail.match(/\d{9}/)
+      if (cccdInMrz) {
+        mrzCmnd = cccdInMrz[0]
+      } else if (cmndInMrz) {
+        mrzCmnd = cmndInMrz[0]
+      }
+    }
+  }
+
+  return { mrzName, mrzPassport, mrzCmnd }
+}
+
 function parseVietnameseDocumentText(rawText) {
   const lines = rawText
     .split(/\r?\n/)
     .map((line) => line.replace(/[|_~]+/g, ' ').replace(/\s+/g, ' ').trim())
     .filter(Boolean)
 
-  let detectedId = ''
-  const compactDigitsText = rawText.replace(/(\d)[\s.-](?=\d)/g, '$1')
-  const cccdMatch = compactDigitsText.match(/\b0\d{11}\b/)
-  const cmndMatch = compactDigitsText.match(/\b\d{9}\b/)
-  if (cccdMatch) {
-    detectedId = cccdMatch[0]
-  } else if (cmndMatch) {
-    detectedId = cmndMatch[0]
+  // 1. Parse ICAO MRZ if this is an old Vietnamese Passport
+  const { mrzName, mrzPassport, mrzCmnd } = parsePassportMrz(lines)
+
+  // 2. Detect Vietnamese Passport No from printed bio-page (e.g. B1849263, C7654321, P01234567)
+  let detectedPassport = mrzPassport
+  if (!detectedPassport) {
+    const passLabelMatch = rawText.match(/(?:Passport\s*No|Số\s*hộ\s*chiếu)[^A-Z0-9]{0,12}([A-Z]\d{7,8})\b/i)
+    if (passLabelMatch) {
+      detectedPassport = passLabelMatch[1].toUpperCase()
+    } else {
+      const genericVnPass = rawText.toUpperCase().match(/\b[ABCNPKM]\d{7,8}\b/)
+      if (genericVnPass) {
+        detectedPassport = genericVnPass[0]
+      }
+    }
   }
 
+  // 3. Detect 9-digit CMND or 12-digit CCCD (from ID card No field on Passport, CMND card, or MRZ)
+  let detectedCmnd = ''
+  // Remove MRZ line 2 birth/expiry segments before free-text 9-digit scan so passport dates don't collide
+  const nonMrzText = lines
+    .filter((l) => !l.replace(/\s+/g, '').includes('<<<'))
+    .join('\n')
+  const compactDigitsText = nonMrzText.replace(/(\d)[\s.-](?=\d)/g, '$1')
+
+  const idCardLabelMatch = compactDigitsText.match(
+    /(?:CMND|ID\s*card\s*No|Personal\s*ID|Định\s*danh|Số)[^0-9]{0,18}(\b0\d{11}\b|\b\d{9}\b)/i
+  )
+  const cccdMatch = compactDigitsText.match(/\b0\d{11}\b/)
+  const cmndMatch = compactDigitsText.match(/\b\d{9}\b/)
+
+  if (idCardLabelMatch) {
+    detectedCmnd = idCardLabelMatch[1]
+  } else if (cccdMatch) {
+    detectedCmnd = cccdMatch[0]
+  } else if (cmndMatch) {
+    detectedCmnd = cmndMatch[0]
+  } else if (mrzCmnd) {
+    detectedCmnd = mrzCmnd
+  }
+
+  // 4. Detect Vietnamese Full Name
   let detectedName = ''
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]
-    const labelMatch = line.match(/(?:Họ\s*(?:và\s*)?tên|HO\s*(?:VA\s*)?TEN|Tên\s*gọi)\s*[:.-]?\s*(.+)/i)
+    const labelMatch = line.match(
+      /(?:Họ\s*(?:và\s*)?tên(?:\s*\/\s*Full\s*name)?|Full\s*name|HO\s*(?:VA\s*)?TEN|Tên\s*gọi)\s*[:.-]?\s*(.+)/i
+    )
     if (labelMatch && labelMatch[1]) {
       const candidate = labelMatch[1]
         .replace(/[^A-Za-zÀ-ỹĐđ\s]/g, ' ')
@@ -110,6 +230,7 @@ function parseVietnameseDocumentText(rawText) {
   if (!detectedName) {
     for (const line of lines) {
       const upper = line.toUpperCase()
+      if (upper.includes('<<<')) continue
       if (EXCLUDED_HEADER_WORDS.some((hdr) => upper.includes(hdr))) continue
       const cleanAlpha = upper.replace(/[^A-ZÀ-ỸĐ\s]/g, ' ').replace(/\s+/g, ' ').trim()
       const words = cleanAlpha.split(' ').filter(Boolean)
@@ -120,9 +241,19 @@ function parseVietnameseDocumentText(rawText) {
     }
   }
 
+  if (!detectedName && mrzName) {
+    detectedName = mrzName
+  }
+
+  // 5. Detect Province / Place of birth
   let detectedProvince = ''
   const upperAll = rawText.toUpperCase()
-  if (upperAll.includes('HỒ CHÍ MINH') || upperAll.includes('HO CHI MINH') || upperAll.includes('SÀI GÒN') || upperAll.includes('SAI GON')) {
+  if (
+    upperAll.includes('HỒ CHÍ MINH') ||
+    upperAll.includes('HO CHI MINH') ||
+    upperAll.includes('SÀI GÒN') ||
+    upperAll.includes('SAI GON')
+  ) {
     detectedProvince = 'HCM'
   } else if (upperAll.includes('HÀ NỘI') || upperAll.includes('HA NOI')) {
     detectedProvince = 'HN'
@@ -138,7 +269,10 @@ function parseVietnameseDocumentText(rawText) {
 
   return {
     fullName: detectedName,
-    oldId: detectedId,
+    cmnd: detectedCmnd,
+    passportNo: detectedPassport,
+    // Prefer 9/12-digit CMND/CCCD if found on the old passport so MST finder works immediately, otherwise Passport No
+    oldId: detectedCmnd || detectedPassport,
     provinceCode: detectedProvince,
   }
 }
@@ -156,7 +290,7 @@ export default function DocScanner({ onExtracted }) {
     setScanError('')
     setScanResult(null)
     setProgressPct(8)
-    setStatusLabel('Đang khởi tạo bộ đọc chữ tiếng Việt ngay trên trình duyệt...')
+    setStatusLabel('Đang khởi tạo bộ đọc Hộ chiếu cũ & giấy tờ tiếng Việt ngay trên trình duyệt...')
 
     let worker = null
     try {
@@ -164,7 +298,7 @@ export default function DocScanner({ onExtracted }) {
         logger: (msg) => {
           if (msg.status === 'recognizing text' && typeof msg.progress === 'number') {
             setProgressPct(Math.max(15, Math.round(msg.progress * 100)))
-            setStatusLabel('Đang đọc Họ tên và dãy số trên giấy tờ cũ...')
+            setStatusLabel('Đang bóc tách Số Hộ chiếu cũ, Số CMND 9 số in trên hộ chiếu và Họ tên...')
           }
         },
       })
@@ -172,9 +306,9 @@ export default function DocScanner({ onExtracted }) {
       const { data } = await worker.recognize(canvas)
       const parsed = parseVietnameseDocumentText(data?.text || '')
 
-      if (!parsed.fullName && !parsed.oldId) {
+      if (!parsed.fullName && !parsed.cmnd && !parsed.passportNo) {
         setScanError(
-          'Ảnh hơi mờ hoặc nghiêng nên chưa nhận ra rõ Họ tên / số CMND. Cô/chú có thể chụp gần hơn dưới ánh sáng rõ hoặc gõ trực tiếp vào ô bên dưới.'
+          'Ảnh hơi mờ hoặc nghiêng nên chưa nhận ra rõ chữ. Cô/chú vui lòng chụp thẳng trang có ảnh của Hộ chiếu cũ (lấy rõ cả 2 dòng chữ máy đọc <<< dưới đáy trang) dưới ánh sáng rõ.'
         )
       } else {
         setScanResult(parsed)
@@ -182,7 +316,7 @@ export default function DocScanner({ onExtracted }) {
       }
     } catch {
       setScanError(
-        'Không thể tải gói ngôn ngữ đọc ảnh trên trình duyệt này. Cô/chú vui lòng nhập tay Họ tên vào khung bên dưới.'
+        'Không thể tải gói ngôn ngữ đọc ảnh trên trình duyệt này. Cô/chú vui lòng nhập tay thông tin vào khung bên dưới.'
       )
     } finally {
       if (worker) {
@@ -192,7 +326,6 @@ export default function DocScanner({ onExtracted }) {
           // ignore worker cleanup error
         }
       }
-      // Wipe canvas pixels from memory
       const ctx = canvas.getContext('2d')
       if (ctx) ctx.clearRect(0, 0, canvas.width, canvas.height)
       canvas.width = 0
@@ -222,24 +355,16 @@ export default function DocScanner({ onExtracted }) {
     img.src = objectUrl
   }
 
-  async function handleRunSampleCard() {
-    const sampleCanvas = createSampleOldIdCanvas()
-    await runLocalOcrOnCanvas(sampleCanvas)
-  }
-
   return (
-    <section
-      aria-labelledby="scanner-heading"
-      className="civic-card p-5 sm:p-7"
-    >
+    <section aria-labelledby="scanner-heading" className="civic-card p-5 sm:p-7">
       <div className="flex flex-col gap-4">
         <div className="flex items-start justify-between gap-3">
           <div>
             <span className="inline-block text-base font-bold uppercase tracking-wide text-civic-navy">
-              Bước 1 (Tùy chọn — Nếu còn giữ giấy tờ cũ)
+              Bước 1 — Tìm lại Số CMND từ Hộ chiếu VN cũ hoặc Giấy tờ cũ
             </span>
             <h2 id="scanner-heading" className="mt-1 text-xl sm:text-2xl font-bold text-civic-ink">
-              Quét ảnh giấy tờ cũ để tự điền thông tin
+              Quét ảnh Hộ chiếu Việt Nam cũ / CMND cũ để lấy Số CMND &amp; Họ tên
             </h2>
           </div>
           <span
@@ -252,8 +377,8 @@ export default function DocScanner({ onExtracted }) {
         </div>
 
         <p className="text-lg text-civic-muted">
-          Nếu cô/chú còn chụp hình <strong>CMND 9 số, Giấy khai sinh cũ, Bằng lái xe cũ hoặc Sổ hộ khẩu</strong>,
-          bấm nút dưới đây để máy tự đọc Họ tên và số giấy tờ. <strong>Ảnh được đọc 100% ngay trên điện thoại của cô/chú</strong>, tuyệt đối không tải lên máy chủ.
+          Trên trang nhân thân và 2 dòng mã máy đọc (<code>P&lt;VNM...</code>) của <strong>cuốn Hộ chiếu Việt Nam xanh lá cây cũ</strong> có in sẵn
+          <strong> Số giấy CMND 9 số cũ (ID card No)</strong>. Cô/chú chụp trang có ảnh của Hộ chiếu VN cũ (hoặc CMND, Hộ khẩu cũ) để máy tự tìm lại Số CMND và chuyển tiếp sang bước lấy Mã số thuế!
         </p>
 
         <input
@@ -266,28 +391,41 @@ export default function DocScanner({ onExtracted }) {
           disabled={isScanning}
         />
 
-        <div className="flex flex-col sm:flex-row gap-3 pt-1">
+        <div className="flex flex-col gap-3 pt-1">
           <button
             id="btn-scan-document"
             type="button"
             disabled={isScanning}
             onClick={() => fileInputRef.current?.click()}
-            className="civic-btn-secondary flex-1 border-civic-navy text-civic-navy bg-civic-navySoft/60 hover:bg-civic-navySoft"
+            className="civic-btn-primary w-full"
           >
             <Camera className="h-6 w-6 shrink-0" aria-hidden="true" />
-            <span>Chọn hoặc Chụp ảnh giấy tờ cũ</span>
+            <span>Chọn hoặc Chụp ảnh Hộ chiếu VN cũ / Giấy tờ cũ</span>
           </button>
 
-          <button
-            id="btn-scan-sample-document"
-            type="button"
-            disabled={isScanning}
-            onClick={handleRunSampleCard}
-            className="civic-btn-secondary sm:w-auto"
-          >
-            <Sparkles className="h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
-            <span>Thử quét CMND mẫu</span>
-          </button>
+          <div className="flex flex-col sm:flex-row gap-2.5">
+            <button
+              id="btn-scan-sample-passport"
+              type="button"
+              disabled={isScanning}
+              onClick={() => runLocalOcrOnCanvas(createSampleOldPassportCanvas())}
+              className="civic-btn-secondary flex-1 text-base min-h-[50px]"
+            >
+              <BookOpen className="h-5 w-5 shrink-0 text-emerald-800" aria-hidden="true" />
+              <span>Thử quét Hộ chiếu VN cũ mẫu (Lấy ra CMND)</span>
+            </button>
+
+            <button
+              id="btn-scan-sample-document"
+              type="button"
+              disabled={isScanning}
+              onClick={() => runLocalOcrOnCanvas(createSampleOldIdCanvas())}
+              className="civic-btn-secondary flex-1 text-base min-h-[50px]"
+            >
+              <Sparkles className="h-5 w-5 shrink-0 text-amber-700" aria-hidden="true" />
+              <span>Thử quét CMND 9 số mẫu</span>
+            </button>
+          </div>
         </div>
 
         {isScanning && (
@@ -326,7 +464,7 @@ export default function DocScanner({ onExtracted }) {
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2 font-bold text-lg">
                 <CheckCircle2 className="h-6 w-6 shrink-0 text-emerald-700" aria-hidden="true" />
-                <span>Đã tự động điền thông tin đọc được xuống biểu mẫu bên dưới:</span>
+                <span>Đã bóc tách thành công từ giấy tờ cũ và điền xuống bước lấy Mã số thuế:</span>
               </div>
               <button
                 id="btn-dismiss-scan-banner"
@@ -338,21 +476,26 @@ export default function DocScanner({ onExtracted }) {
                 <X className="h-5 w-5" />
               </button>
             </div>
-            <ul className="mt-2 space-y-1 pl-8 text-lg">
+            <ul className="mt-2.5 space-y-1.5 pl-8 text-lg">
               {scanResult.fullName && (
                 <li>
                   <FileText className="inline h-4 w-4 mr-1.5" aria-hidden="true" />
                   Họ và tên: <strong>{scanResult.fullName}</strong>
                 </li>
               )}
-              {scanResult.oldId && (
+              {scanResult.passportNo && (
                 <li>
-                  Số giấy tờ tìm thấy: <strong className="font-mono">{scanResult.oldId}</strong>
+                  Số Hộ chiếu cũ phát hiện: <strong className="font-mono text-civic-navy">{scanResult.passportNo}</strong>
+                </li>
+              )}
+              {scanResult.cmnd && (
+                <li>
+                  Số CMND / CCCD tìm thấy trên Hộ chiếu: <strong className="font-mono text-emerald-900 bg-white px-2 py-0.5 rounded border border-emerald-400">{scanResult.cmnd}</strong>
                 </li>
               )}
             </ul>
-            <p className="mt-2 text-base text-emerald-900">
-              Cô/chú vui lòng kiểm tra lại các chữ cái bên dưới xem đã đúng hoàn toàn chưa trước khi bấm Tra cứu.
+            <p className="mt-2.5 text-base text-emerald-900">
+              Hệ thống đã tự động chuyển Số CMND / Số Hộ chiếu vừa tìm được sang khung <strong>Lấy Mã Số Thuế</strong> và <strong>Kiểm Tra Xuất Cảnh</strong> bên dưới.
             </p>
           </div>
         )}

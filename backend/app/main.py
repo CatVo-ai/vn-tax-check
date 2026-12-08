@@ -158,7 +158,7 @@ class DirectExitLookupRequest(BaseModel):
 
 class MstByCmndRequest(BaseModel):
     session_id: str = Field(..., min_length=8, max_length=64)
-    cmnd_or_cccd: str = Field(..., min_length=9, max_length=20)
+    cmnd_or_cccd: str = Field(..., min_length=6, max_length=20)
     captcha_code: str = Field(..., min_length=1, max_length=12)
     full_name: str | None = Field(default="", max_length=120)
     province_code: str | None = Field(default="", max_length=12)
@@ -167,17 +167,21 @@ class MstByCmndRequest(BaseModel):
     @field_validator("cmnd_or_cccd")
     @classmethod
     def validate_cmnd(cls, value: str) -> str:
-        digits = sanitize_id_number(value)
-        if len(digits) not in (9, 12):
-            raise ValueError("Số CMND cần gồm đúng 9 chữ số hoặc CCCD gồm đúng 12 chữ số.")
-        return digits
+        clean = sanitize_identity_or_passport(value)
+        if not clean:
+            raise ValueError("Vui lòng nhập Số CMND, CCCD hoặc Số Hộ chiếu cũ.")
+        if clean.isdigit() and len(clean) not in (9, 12):
+            raise ValueError("Số CMND cần đúng 9 chữ số hoặc CCCD đúng 12 chữ số (hoặc nhập Số Hộ chiếu cũ có chữ cái đầu).")
+        if not clean.isdigit() and not (6 <= len(clean) <= 15):
+            raise ValueError("Số Hộ chiếu cũ cần từ 6 đến 15 ký tự chữ và số (ví dụ: B1849263).")
+        return clean
 
 
 @app.get("/api/health")
 async def health_check() -> dict:
     return {
         "status": "ok",
-        "version": "1.3.0",
+        "version": "1.4.0",
         "privacy_policy": "zero-retention",
         "database": "none",
         "captcha_mode": "human-in-the-loop",

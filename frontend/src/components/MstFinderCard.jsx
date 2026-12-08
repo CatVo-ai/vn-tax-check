@@ -7,6 +7,7 @@ import {
   ChevronUp,
   Contrast,
   Copy,
+  Info,
   KeyRound,
   RefreshCw,
   Search,
@@ -45,6 +46,9 @@ export default function MstFinderCard({
   apiVersion,
   demoMode,
   cmndValue,
+  extractedPassportNo,
+  extractedCmndFromPassport,
+  forceOpenSignal,
   fullName,
   provinceCode,
   onChangeCmnd,
@@ -64,11 +68,20 @@ export default function MstFinderCard({
   const [portalNote, setPortalNote] = useState('')
   const [copiedMst, setCopiedMst] = useState('')
 
-  const digitsOnly = (cmndValue || '').replace(/\D+/g, '')
-  const backendNeedsRedeploy = !demoMode && apiVersion === '1.1.0'
+  const cleanedInput = (cmndValue || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+  const isPureDigits = /^\d+$/.test(cleanedInput)
+  const isPassportFormat = Boolean(cleanedInput && !isPureDigits)
+  const backendNeedsV11Upgrade = !demoMode && apiVersion === '1.1.0'
+  const backendNeedsV14ForPassport = !demoMode && isPassportFormat && apiVersion === '1.3.0'
+
+  useEffect(() => {
+    if (forceOpenSignal) {
+      setIsOpen(true)
+    }
+  }, [forceOpenSignal])
 
   const loadMstCaptcha = useCallback(async () => {
-    if (backendNeedsRedeploy) return
+    if (backendNeedsV11Upgrade) return
     setIsLoadingCaptcha(true)
     setErrorMsg('')
     try {
@@ -87,13 +100,13 @@ export default function MstFinderCard({
     } finally {
       setIsLoadingCaptcha(false)
     }
-  }, [apiBase, demoMode, backendNeedsRedeploy])
+  }, [apiBase, demoMode, backendNeedsV11Upgrade])
 
   useEffect(() => {
-    if (isOpen && !backendNeedsRedeploy) {
+    if (isOpen && !backendNeedsV11Upgrade) {
       loadMstCaptcha()
     }
-  }, [isOpen, demoMode, backendNeedsRedeploy, loadMstCaptcha])
+  }, [isOpen, demoMode, backendNeedsV11Upgrade, loadMstCaptcha])
 
   useEffect(() => {
     let active = true
@@ -114,8 +127,22 @@ export default function MstFinderCard({
     setErrorMsg('')
     setPortalNote('')
 
-    if (digitsOnly.length !== 9 && digitsOnly.length !== 12) {
-      setErrorMsg('Cô/chú vui lòng nhập đúng 9 chữ số CMND cũ hoặc 12 chữ số CCCD.')
+    if (!cleanedInput) {
+      setErrorMsg('Cô/chú vui lòng nhập Số CMND (9 số), CCCD (12 số) hoặc Số Hộ chiếu cũ.')
+      return
+    }
+    if (isPureDigits && cleanedInput.length !== 9 && cleanedInput.length !== 12) {
+      setErrorMsg('Số CMND cần gồm đúng 9 chữ số hoặc CCCD gồm đúng 12 chữ số (hoặc nhập Số Hộ chiếu cũ có chữ cái đầu như B1849263).')
+      return
+    }
+    if (!isPureDigits && (cleanedInput.length < 6 || cleanedInput.length > 15)) {
+      setErrorMsg('Số Hộ chiếu cũ cần từ 6 đến 15 ký tự chữ và số (ví dụ: B1849263).')
+      return
+    }
+    if (backendNeedsV14ForPassport) {
+      setErrorMsg(
+        'Máy chủ Render đang ở bản v1.3.0 (chỉ nhận dãy số CMND/CCCD). Để tra MST trực tiếp bằng mã Hộ chiếu có chữ cái, chủ trang vui lòng bấm Deploy latest commit (v1.4.0) trên Render — hoặc quét ảnh Hộ chiếu VN cũ ở Bước 1 phía trên để trích xuất 9 số CMND!'
+      )
       return
     }
     if (!captchaInput.trim()) {
@@ -135,11 +162,11 @@ export default function MstFinderCard({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           session_id: mstCaptchaSession.session_id,
-          cmnd_or_cccd: digitsOnly,
+          cmnd_or_cccd: cleanedInput,
           captcha_code: captchaInput.trim(),
           full_name: (fullName || '').trim(),
           province_code: provinceCode || '',
-          use_cccd_as_mst: useCccdAsMst && digitsOnly.length === 12,
+          use_cccd_as_mst: useCccdAsMst && isPureDigits && cleanedInput.length === 12,
         }),
       })
       const data = await resp.json()
@@ -174,10 +201,10 @@ export default function MstFinderCard({
     }
   }
 
-  async function handleCopy(mst) {
+  async function handleCopy(val) {
     try {
-      await navigator.clipboard.writeText(mst)
-      setCopiedMst(mst)
+      await navigator.clipboard.writeText(val)
+      setCopiedMst(val)
       setTimeout(() => setCopiedMst(''), 2500)
     } catch {
       // ignore clipboard errors
@@ -199,13 +226,13 @@ export default function MstFinderCard({
           <KeyRound className="h-7 w-7 shrink-0 text-civic-navy mt-1" aria-hidden="true" />
           <div>
             <span className="inline-block text-sm font-bold uppercase tracking-wide text-civic-navy">
-              Tiện ích bổ sung — Cổng tracuunnt.gdt.gov.vn
+              Tiện ích tìm MST — Từ Hộ chiếu cũ / CMND / CCCD
             </span>
             <h2 id="mst-finder-heading" className="text-xl sm:text-2xl font-bold text-civic-ink">
-              Tìm lại Mã số thuế (MST) khi có Số CMND 9 số hoặc CCCD 12 số
+              Từ Hộ chiếu cũ hoặc CMND → Lấy ra Số CMND &amp; Mã số thuế (MST)
             </h2>
             <p className="mt-1 text-base sm:text-lg text-civic-muted">
-              Bấm vào đây nếu cô/chú muốn lấy ra Mã số thuế 10 số từ số CMND/CCCD cũ trước khi kiểm tra xuất cảnh.
+              Bấm vào đây để xem Số CMND tách từ Hộ chiếu VN cũ và truy vấn Mã số thuế 10 số trên cổng <code>tracuunnt.gdt.gov.vn</code>.
             </p>
           </div>
         </div>
@@ -216,37 +243,86 @@ export default function MstFinderCard({
 
       {isOpen && (
         <div className="mt-5 border-t border-paper-border pt-5 space-y-5">
-          {backendNeedsRedeploy ? (
+          {/* Passport -> CMND Extraction Summary */}
+          {(extractedPassportNo || extractedCmndFromPassport) && (
+            <div className="rounded-xl border-2 border-emerald-600 bg-emerald-50 p-4 space-y-2 text-emerald-950">
+              <p className="font-bold text-lg">
+                ✓ Kết quả trích xuất từ ảnh Hộ chiếu cũ ở Bước 1:
+              </p>
+              <div className="flex flex-wrap gap-3 pt-1">
+                {extractedPassportNo && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeCmnd(extractedPassportNo)}
+                    className={`rounded-xl border-2 px-3.5 py-2 font-mono text-base font-bold transition ${
+                      cleanedInput === extractedPassportNo
+                        ? 'border-civic-navy bg-civic-navy text-white'
+                        : 'border-emerald-600 bg-white text-civic-ink'
+                    }`}
+                  >
+                    Hộ chiếu cũ: {extractedPassportNo} (Bấm để tra theo HC)
+                  </button>
+                )}
+                {extractedCmndFromPassport && (
+                  <button
+                    type="button"
+                    onClick={() => onChangeCmnd(extractedCmndFromPassport)}
+                    className={`rounded-xl border-2 px-3.5 py-2 font-mono text-base font-bold transition ${
+                      cleanedInput === extractedCmndFromPassport
+                        ? 'border-civic-navy bg-civic-navy text-white'
+                        : 'border-emerald-600 bg-white text-emerald-950'
+                    }`}
+                  >
+                    Số CMND in trên Hộ chiếu: {extractedCmndFromPassport} (Khuyên dùng)
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Honest explanation about Passport-only vs Photo of old VN Passport */}
+          <div className="rounded-xl border border-civic-navy/25 bg-civic-navySoft/60 p-4 flex items-start gap-3 text-base text-civic-ink">
+            <Info className="h-5 w-5 shrink-0 text-civic-navy mt-0.5" aria-hidden="true" />
+            <div>
+              <strong>Cách lấy Số CMND &amp; MST từ Hộ chiếu cũ:</strong>
+              <ul className="list-disc pl-5 mt-1 space-y-1 text-civic-muted">
+                <li>
+                  Nếu còn giữ <strong>ảnh chụp trang nhân thân cuốn Hộ chiếu Việt Nam cũ</strong>: quét ở <strong>Bước 1 phía trên</strong> sẽ đọc trực tiếp dòng <em>&ldquo;Số giấy CMND / ID card No&rdquo;</em> và dòng mã máy đọc <code>P&lt;VNM...</code> để lấy ra <strong>9 số CMND cũ</strong>, rồi dùng số CMND đó lấy tiếp Mã số thuế dưới đây.
+                </li>
+                <li>
+                  Nếu chỉ nhớ <strong>Số Hộ chiếu cũ</strong> (ví dụ <code>B1849263</code>): nhập trực tiếp vào ô dưới đây để tìm <strong>Mã số thuế</strong> trong trường hợp trước kia đăng ký thuế bằng Hộ chiếu (cổng Thuế che dấu sao <code>*****</code> nên không hiển thị ngược lại số CMND nếu không có ảnh Hộ chiếu ở Bước 1).
+                </li>
+              </ul>
+            </div>
+          </div>
+
+          {backendNeedsV11Upgrade ? (
             <div
               role="alert"
               className="rounded-xl border-2 border-amber-600 bg-amber-50 p-4 text-amber-950 space-y-2"
             >
               <p className="font-bold text-lg">
-                Cần bấm cập nhật máy chủ Render lên bản mới (`v1.3.0`) để bật cổng lấy MST từ CMND
-              </p>
-              <p className="text-base leading-relaxed">
-                Máy chủ Render của bạn hiện vẫn đang chạy bản đầu tiên (<code>v1.1.0</code>). Để kích hoạt tính năng
-                <strong> Lấy Mã số thuế từ CMND</strong> vừa thêm, bạn vào trang quản lý Render → chọn dịch vụ
-                <code> vn-tax-check-api </code> → bấm <strong>Manual Deploy → Deploy latest commit</strong> (chỉ mất khoảng 2 phút).
+                Cần bấm Manual Deploy trên Render để kích hoạt cổng tìm MST
               </p>
             </div>
           ) : (
             <form onSubmit={handleLookupMst} className="space-y-4" noValidate>
               <div>
                 <label htmlFor="input-cmnd-for-mst" className="block text-lg font-bold text-civic-ink">
-                  Nhập Số CMND cũ (9 số) hoặc CCCD (12 số) <span className="text-red-700">*</span>
+                  Số CMND (9 số), CCCD (12 số) hoặc Số Hộ chiếu cũ <span className="text-red-700">*</span>
                 </label>
                 <input
                   id="input-cmnd-for-mst"
                   type="text"
-                  inputMode="numeric"
-                  maxLength={14}
-                  placeholder="Ví dụ: 023489517 (9 số) hoặc 12 số CCCD"
-                  value={digitsOnly}
-                  onChange={(e) => onChangeCmnd(e.target.value.replace(/\D+/g, ''))}
+                  autoCapitalize="characters"
+                  spellCheck="false"
+                  maxLength={16}
+                  placeholder="Ví dụ: 023489517 (CMND) hoặc B1849263 (Hộ chiếu cũ)"
+                  value={cleanedInput}
+                  onChange={(e) => onChangeCmnd(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
                   className="civic-input mt-2 font-mono tracking-wider placeholder:tracking-normal placeholder:font-sans placeholder:text-base"
                 />
-                {digitsOnly.length === 12 && (
+                {isPureDigits && cleanedInput.length === 12 && (
                   <div className="mt-2.5 space-y-2 rounded-xl bg-civic-navySoft/70 border border-civic-navy/25 p-3.5 text-base">
                     <p className="text-civic-ink">
                       <strong>Ghi chú pháp lý mới:</strong> Từ ngày 01/07/2025 (Thông tư 86/2024/TT-BTC), dãy <strong>12 số CCCD cũng chính là Mã số thuế cá nhân</strong>.
@@ -264,13 +340,10 @@ export default function MstFinderCard({
                 )}
               </div>
 
-              {/* CAPTCHA from tracuunnt.gdt.gov.vn */}
               <div className="rounded-xl border-2 border-paper-border bg-paper/75 p-4 space-y-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <label htmlFor="input-mst-captcha" className="text-lg font-bold text-civic-ink">
-                    Mã xác nhận cổng MST (<span className="font-mono text-base">tracuunnt.gdt.gov.vn</span>) <span className="text-red-700">*</span>
-                  </label>
-                </div>
+                <label htmlFor="input-mst-captcha" className="block text-lg font-bold text-civic-ink">
+                  Mã xác nhận cổng MST (<span className="font-mono text-base">tracuunnt.gdt.gov.vn</span>) <span className="text-red-700">*</span>
+                </label>
                 <p className="text-base font-semibold text-civic-navy">
                   Gõ đúng <strong>chữ thường</strong> và chữ số như hình (ví dụ: <code className="font-mono bg-white px-1.5 py-0.5 rounded border border-paper-border">ngny6</code>).
                 </p>
@@ -347,7 +420,7 @@ export default function MstFinderCard({
                 ) : (
                   <>
                     <Search className="h-5 w-5" />
-                    <span>Lấy Mã Số Thuế Từ Số CMND / CCCD</span>
+                    <span>Lấy Mã Số Thuế Từ CMND / Hộ Chiếu Cũ</span>
                   </>
                 )}
               </button>
@@ -399,6 +472,7 @@ export default function MstFinderCard({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-base border-t border-emerald-300 pt-2.5 text-civic-ink">
                     <div><strong>Họ tên NNT:</strong> {rec.taxpayer_name}</div>
                     <div><strong>Cơ quan thuế:</strong> {rec.tax_office}</div>
+                    {rec.id_masked && <div><strong>Số giấy tờ trên hệ thống:</strong> <span className="font-mono">{rec.id_masked}</span></div>}
                     <div><strong>Trạng thái:</strong> {rec.status}</div>
                   </div>
                 </div>
