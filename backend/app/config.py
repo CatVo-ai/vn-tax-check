@@ -25,7 +25,7 @@ class Settings:
     etax_portal_url: str = "https://thuedientu.gdt.gov.vn"
 
     # Ephemeral RAM-only session settings (Zero-Retention)
-    captcha_session_ttl_seconds: int = int(os.getenv("CAPTCHA_TTL_SECONDS", "180"))
+    captcha_session_ttl_seconds: int = int(os.getenv("CAPTCHA_TTL_SECONDS", "300"))
     max_ephemeral_sessions: int = int(os.getenv("MAX_EPHEMERAL_SESSIONS", "250"))
     upstream_timeout_seconds: float = float(os.getenv("UPSTREAM_TIMEOUT_SECONDS", "10.0"))
 

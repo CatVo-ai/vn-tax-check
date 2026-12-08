@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Eraser, ExternalLink, Server, Shield, Type } from 'lucide-react'
 import AuthorizationModal from './components/AuthorizationModal'
-import DirectExitCheckCard from './components/DirectExitCheckCard'
 import DocScanner from './components/DocScanner'
 import ResultCard from './components/ResultCard'
 import SearchForm from './components/SearchForm'
 import { getProvinceNameByCode } from './data/provinces'
 
 const ENV_API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
-const DEMO_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ'
+const DEMO_ALPHABET = '23456789abcdefghjkmnpqrstuvwxyz'
 
 function resolveInitialApiBase() {
   if (typeof window !== 'undefined') {
@@ -46,8 +45,8 @@ function createClientDemoCaptcha() {
     ctx.fillText(code[i], 24 + i * 36, 48 + (i % 2) * 4)
   }
   return {
-    session_id: `client-demo-${Date.now()}`,
-    captcha_image: canvas.toDataURL('image/png'),
+    exit_session_id: `client-demo-${Date.now()}`,
+    xc_captcha_image: canvas.toDataURL('image/png'),
     expected_code: code,
     mode: 'CLIENT_DEMO',
     upstream_reachable: true,
@@ -71,7 +70,7 @@ function buildClientDemoLookupResult({ fullName, provinceCode, oldId, demoScenar
     CLEAR: {
       overall_status: 'CLEAR',
       summary_title: '[MÔ PHỎNG] Không thấy trong danh sách tạm hoãn xuất cảnh công khai',
-      summary_message: `Trong kịch bản mô phỏng này, Mã số thuế ${mst} không xuất hiện trên cả 2 danh sách thông báo tạm hoãn xuất cảnh và cảnh báo 30 ngày.`,
+      summary_message: `Trong kịch bản mô phỏng này, hồ sơ ${cleanName} (MST ${mst}) không xuất hiện trên danh sách thông báo tạm hoãn xuất cảnh và cảnh báo 30 ngày.`,
       notices: [],
     },
     WARNING_30D: {
@@ -141,6 +140,19 @@ function buildClientDemoLookupResult({ fullName, provinceCode, oldId, demoScenar
   }
 }
 
+function classifyIdentifier(rawInput) {
+  const cleaned = (rawInput || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
+  if (!cleaned) {
+    return { mst: '', docId: '' }
+  }
+  // Purely 10 or 13 or 14 digits -> Personal Tax ID (MST)
+  if (/^\d+$/.test(cleaned) && (cleaned.length === 10 || cleaned.length === 13 || cleaned.length === 14)) {
+    return { mst: cleaned, docId: '' }
+  }
+  // 9 digits (CMND), 12 digits (CCCD), or alphanumeric (US/VN Passport) -> giayTo
+  return { mst: '', docId: cleaned }
+}
+
 export default function App() {
   const [apiBase, setApiBase] = useState(resolveInitialApiBase)
   const [customApiInput, setCustomApiInput] = useState(apiBase)
@@ -150,16 +162,17 @@ export default function App() {
   const [extraLargeText, setExtraLargeText] = useState(false)
   const [demoMode, setDemoMode] = useState(false)
   const [demoScenario, setDemoScenario] = useState('CLEAR')
+  const [checkWarningPortal, setCheckWarningPortal] = useState(false)
 
   const [formValues, setFormValues] = useState({
     fullName: '',
     provinceCode: '',
     oldId: '',
     captchaCode: '',
+    captchaSeCode: '',
   })
 
   const [captchaSession, setCaptchaSession] = useState(null)
-  const [exitCaptchaBundle, setExitCaptchaBundle] = useState(null)
   const [isCaptchaLoading, setIsCaptchaLoading] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [formError, setFormError] = useState('')
@@ -175,8 +188,16 @@ export default function App() {
   const fetchNewCaptcha = useCallback(async (useDemo = false, overrideBase = apiBase) => {
     setIsCaptchaLoading(true)
     setFormError('')
+
+    if (useDemo) {
+      setCaptchaSession(createClientDemoCaptcha())
+      setFormValues((prev) => ({ ...prev, captchaCode: '', captchaSeCode: '' }))
+      setIsCaptchaLoading(false)
+      return
+    }
+
     try {
-      const resp = await fetch(`${overrideBase}/api/captcha?demo=${useDemo ? 'true' : 'false'}`, {
+      const resp = await fetch(`${overrideBase}/api/exit-captcha`, {
         method: 'GET',
         cache: 'no-store',
       })
@@ -185,24 +206,19 @@ export default function App() {
         throw new Error('StaticHostNoBackend')
       }
       const data = await resp.json()
-      setBackendConnected(true)
+      setBackendConnected(Boolean(data?.upstream_reachable))
       setCaptchaSession(data)
-      setFormValues((prev) => ({ ...prev, captchaCode: '' }))
+      setFormValues((prev) => ({ ...prev, captchaCode: '', captchaSeCode: '' }))
     } catch {
       setBackendConnected(false)
-      if (useDemo) {
-        setCaptchaSession(createClientDemoCaptcha())
-        setFormValues((prev) => ({ ...prev, captchaCode: '' }))
-      } else {
-        setCaptchaSession({
-          session_id: null,
-          captcha_image: null,
-          mode: 'UNAVAILABLE',
-          upstream_reachable: false,
-          notice:
-            'Trang tĩnh GitHub Pages cần gắn địa chỉ Máy chủ API Cầu nối Thuế (Render / Docker) để tải ảnh CAPTCHA thật từ Tổng cục Thuế. Bạn có thể bấm "Gắn Máy chủ Kết nối Thuế" ở góc trên hoặc dùng Chế độ Mô phỏng / mở cổng chính thức.',
-        })
-      }
+      setCaptchaSession({
+        exit_session_id: null,
+        xc_captcha_image: null,
+        mode: 'UNAVAILABLE',
+        upstream_reachable: false,
+        notice:
+          'Máy chủ kết nối Cục Thuế đang khởi động lại (khoảng 20 giây) hoặc tạm nghẽn mạng. Cô/chú vui lòng bấm "Thử tải lại Mã xác nhận" sau vài giây.',
+      })
     } finally {
       setIsCaptchaLoading(false)
     }
@@ -251,25 +267,34 @@ export default function App() {
       return
     }
 
-    const alnumId = formValues.oldId.trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
-    if (alnumId && /^\d+$/.test(alnumId) && ![9, 10, 12, 13, 14].includes(alnumId.length)) {
-      setFormError('Số nhập vào cần là CMND (9 số), Mã số thuế (10 số), CCCD (12 số) hoặc Số Hộ chiếu. Nếu không nhớ rõ, cô/chú hãy xóa trống Mục 3.')
+    const { mst, docId } = classifyIdentifier(formValues.oldId)
+
+    if (!demoMode && !mst && !docId) {
+      setFormError(
+        'Để tra cứu tự động trực tiếp trên cổng Cục Thuế (gdt.gov.vn), cô/chú cần nhập ít nhất 1 số định danh ở Mục 3 (CMND 9 số cũ, CCCD 12 số, Số Hộ chiếu hoặc Mã số thuế). Nếu cô/chú đã quên hoàn toàn các số này, hãy bấm nút "Mở Mẫu Giấy Ủy Quyền" bên dưới.'
+      )
+      return
+    }
+
+    if (docId && /^\d+$/.test(docId) && docId.length !== 9 && docId.length !== 12) {
+      setFormError(
+        'Dãy số ở Mục 3 chưa đúng độ dài: CMND cũ gồm 9 chữ số, Mã số thuế gồm 10 chữ số, CCCD gồm 12 chữ số (hoặc nhập Số Hộ chiếu cả chữ và số).'
+      )
       return
     }
 
     if (!formValues.captchaCode.trim()) {
-      setFormError('Cô/chú vui lòng nhập các ký tự mã xác nhận ở Mục 4.')
+      setFormError('Cô/chú vui lòng nhập 5 ký tự mã xác nhận ở Mục 4.')
       return
     }
 
-    if (!captchaSession?.session_id) {
-      await fetchNewCaptcha(demoMode)
-      setFormError('Mã xác nhận vừa được làm mới. Cô/chú vui lòng nhập lại mã xác nhận.')
+    if (!demoMode && checkWarningPortal && captchaSession?.se_captcha_image && !formValues.captchaSeCode.trim()) {
+      setFormError('Cô/chú vui lòng nhập thêm mã xác nhận của hình phụ, hoặc bỏ tích kiểm tra cổng phụ.')
       return
     }
 
-    if (captchaSession.mode === 'CLIENT_DEMO') {
-      if (formValues.captchaCode.trim().toUpperCase() !== captchaSession.expected_code) {
+    if (demoMode || captchaSession?.mode === 'CLIENT_DEMO') {
+      if (formValues.captchaCode.trim().toLowerCase() !== (captchaSession?.expected_code || '').toLowerCase()) {
         setCaptchaSession(createClientDemoCaptcha())
         setFormValues((prev) => ({ ...prev, captchaCode: '' }))
         setFormError('Mã xác nhận mô phỏng chưa khớp. Hệ thống đã đổi sang mã mới để cô/chú nhập lại.')
@@ -278,7 +303,7 @@ export default function App() {
       const demoData = buildClientDemoLookupResult({
         fullName: cleanName,
         provinceCode: formValues.provinceCode,
-        oldId: alnumId,
+        oldId: mst || docId,
         demoScenario,
       })
       setLookupResult(demoData)
@@ -290,93 +315,83 @@ export default function App() {
       return
     }
 
+    if (!captchaSession?.exit_session_id) {
+      await fetchNewCaptcha(false)
+      setFormError('Mã xác nhận vừa được làm mới. Cô/chú vui lòng nhập mã mới hiển thị trên hình.')
+      return
+    }
+
     setIsSubmitting(true)
     try {
-      const resp = await fetch(`${apiBase}/api/lookup`, {
+      const resp = await fetch(`${apiBase}/api/exit-lookup`, {
         method: 'POST',
         cache: 'no-store',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          session_id: captchaSession.session_id,
-          captcha_code: formValues.captchaCode.trim(),
-          full_name: cleanName,
-          province_code: formValues.provinceCode,
-          old_id: alnumId,
-          demo_scenario: demoScenario,
+          exit_session_id: captchaSession.exit_session_id,
+          mst,
+          id_or_passport: docId,
+          captcha_xc: formValues.captchaCode.trim(),
+          captcha_se: checkWarningPortal ? formValues.captchaSeCode.trim() : '',
         }),
       })
 
       const data = await resp.json()
 
       if (!resp.ok) {
-        if (data?.fresh_captcha) {
-          setCaptchaSession(data.fresh_captcha)
-          setFormValues((prev) => ({ ...prev, captchaCode: '' }))
+        if (data?.fresh_exit_captcha) {
+          setCaptchaSession(data.fresh_exit_captcha)
+          setFormValues((prev) => ({ ...prev, captchaCode: '', captchaSeCode: '' }))
         } else {
-          await fetchNewCaptcha(demoMode)
+          await fetchNewCaptcha(false)
         }
         const validationMsg =
           Array.isArray(data?.detail) && data.detail[0]?.msg
             ? data.detail[0].msg
-            : data?.message || 'Chưa thể hoàn tất tra cứu. Cô/chú vui lòng nhập mã xác nhận mới rồi thử lại.'
+            : data?.message || 'Mã xác nhận chưa khớp (lưu ý gõ đúng chữ thường và số như hình). Hệ thống đã tải mã mới.'
         setFormError(validationMsg)
         return
       }
 
-      setLookupResult(data)
-      if (data?.exit_captcha_session) {
-        setExitCaptchaBundle(data.exit_captcha_session)
-      }
-      await fetchNewCaptcha(demoMode)
+      const provFull = getProvinceNameByCode(formValues.provinceCode)
+      const records = mst
+        ? [
+            {
+              mst,
+              taxpayer_name: cleanName.toUpperCase(),
+              tax_office: 'Đã đối chiếu trên toàn bộ 63 Cục Thuế (www.gdt.gov.vn)',
+              id_masked: docId || '',
+              status: 'Đã kiểm tra trực tiếp danh sách xuất cảnh',
+              is_demo: false,
+            },
+          ]
+        : []
+
+      setLookupResult({
+        is_demo: false,
+        normalized_query: {
+          full_name_unicode: cleanName.toUpperCase(),
+          province_label: provFull || 'Toàn bộ 63 Cơ quan thuế trên cả nước',
+          has_old_id: Boolean(docId || mst),
+        },
+        mst_count: records.length,
+        mst_records: records,
+        exit_status: data.exit_status,
+        important_notice:
+          'Nếu bạn đã đổi sang tên tiếng Anh trên hộ chiếu Mỹ và không nhớ thông tin cũ, hệ thống tự động có thể không tìm thấy hồ sơ. Vui lòng xem hướng dẫn ủy quyền cho người thân kiểm tra trực tiếp tại Chi cục Thuế.',
+      })
+
+      await fetchNewCaptcha(false)
 
       setTimeout(() => {
         resultAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
       }, 120)
     } catch {
-      setFormError('Đường truyền mạng bị gián đoạn khi đang tra cứu. Cô/chú vui lòng thử lại.')
-      await fetchNewCaptcha(demoMode)
+      setFormError('Đường truyền mạng bị gián đoạn khi gửi tới máy chủ Cục Thuế. Cô/chú vui lòng thử lại.')
+      await fetchNewCaptcha(false)
     } finally {
       setIsSubmitting(false)
     }
-  }
-
-  function handleDirectExitResult(exitStatus, identifiers) {
-    setLookupResult((prev) => {
-      if (prev) {
-        return {
-          ...prev,
-          is_demo: false,
-          exit_status: exitStatus,
-        }
-      }
-      return {
-        is_demo: false,
-        normalized_query: {
-          full_name_unicode: formValues.fullName.trim().toUpperCase() || `Tra theo MST ${identifiers.mst || identifiers.docId}`,
-          province_label: getProvinceNameByCode(formValues.provinceCode) || 'Toàn bộ 63 Cơ quan thuế',
-        },
-        mst_count: identifiers.mst ? 1 : 0,
-        mst_records: identifiers.mst
-          ? [
-              {
-                mst: identifiers.mst,
-                taxpayer_name: formValues.fullName.trim().toUpperCase() || 'Tra cứu trực tiếp theo Mã số thuế',
-                tax_office: 'Đối chiếu toàn bộ 63 Cục Thuế trên gdt.gov.vn',
-                id_masked: identifiers.docId || '',
-                status: 'Đã đối chiếu trực tiếp cổng xuất cảnh',
-                is_demo: false,
-              },
-            ]
-          : [],
-        exit_status: exitStatus,
-        important_notice:
-          'Nếu bạn đã đổi sang tên tiếng Anh trên hộ chiếu Mỹ và không nhớ thông tin cũ, hệ thống tự động có thể không tìm thấy hồ sơ. Vui lòng xem hướng dẫn ủy quyền cho người thân kiểm tra trực tiếp tại Chi cục Thuế.',
-      }
-    })
-
-    setTimeout(() => {
-      resultAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-    }, 120)
   }
 
   function handleClearScreen() {
@@ -385,6 +400,7 @@ export default function App() {
       provinceCode: '',
       oldId: '',
       captchaCode: '',
+      captchaSeCode: '',
     })
     setLookupResult(null)
     setFormError('')
@@ -392,7 +408,6 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
-  const foundFirstMst = lookupResult?.mst_records?.[0]?.mst || ''
   const shareableConnectedUrl =
     typeof window !== 'undefined' && apiBase && apiBase !== ENV_API_BASE
       ? `${window.location.origin}${window.location.pathname}?api=${encodeURIComponent(apiBase)}`
@@ -400,7 +415,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex flex-col">
-      {/* Header */}
       <header className="border-b-2 border-paper-border bg-white">
         <div className="mx-auto max-w-3xl px-4 py-5 sm:px-6 sm:py-6">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-paper-border">
@@ -413,9 +427,9 @@ export default function App() {
               {backendConnected ? (
                 <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-100 border border-emerald-600 px-3 py-1 text-sm font-bold text-emerald-950">
                   <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-800" aria-hidden="true" />
-                  <span>Đã kết nối trực tiếp Tổng cục Thuế (gdt.gov.vn)</span>
+                  <span>Đã kết nối trực tiếp Cục Thuế (www.gdt.gov.vn)</span>
                 </span>
-              ) : (
+              ) : !isCaptchaLoading ? (
                 <button
                   id="btn-open-server-setup"
                   type="button"
@@ -423,9 +437,9 @@ export default function App() {
                   className="inline-flex items-center gap-1.5 rounded-lg bg-amber-100 border border-amber-600 px-3 py-1 text-sm font-bold text-amber-950 hover:bg-amber-200 transition"
                 >
                   <Server className="h-4 w-4 shrink-0" aria-hidden="true" />
-                  <span>Gắn Máy chủ Kết nối Thuế</span>
+                  <span>Cấu hình Máy chủ Kết nối</span>
                 </button>
-              )}
+              ) : null}
             </div>
 
             <button
@@ -443,26 +457,12 @@ export default function App() {
           {showServerSetup && (
             <div className="mt-4 rounded-xl border-2 border-civic-navy bg-civic-navySoft p-4 space-y-3">
               <h2 className="text-lg font-bold text-civic-navy">
-                Kích hoạt Máy chủ Cầu nối Kết nối Trực tiếp Cổng Tổng cục Thuế (`gdt.gov.vn`)
+                Cấu hình địa chỉ Máy chủ Cầu nối Cục Thuế
               </h2>
-              <p className="text-base text-civic-ink">
-                Do trình duyệt chặn gọi trực tiếp chéo tên miền (CORS) vào <code>gdt.gov.vn</code>, bạn cần bật máy chủ cầu nối Python FastAPI (miễn phí trên Render) rồi dán đường dẫn <code>https://...onrender.com</code> vào đây:
-              </p>
-              <div className="flex flex-wrap gap-3">
-                <a
-                  href="https://dashboard.render.com/blueprint/new?repo=https://github.com/CatVo-ai/vn-tax-check"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="civic-btn-secondary text-base min-h-[48px] py-2 border-civic-navy text-civic-navy"
-                >
-                  <span>1. Bấm tạo Máy chủ API miễn phí trên Render (1-Click)</span>
-                  <ExternalLink className="h-4 w-4" aria-hidden="true" />
-                </a>
-              </div>
               <form onSubmit={handleApplyCustomApi} className="flex flex-col sm:flex-row gap-2.5 pt-1">
                 <input
                   type="url"
-                  placeholder="2. Dán URL máy chủ API (ví dụ: https://vn-tax-check-api.onrender.com)"
+                  placeholder="https://vn-tax-check-api.onrender.com"
                   value={customApiInput}
                   onChange={(e) => setCustomApiInput(e.target.value)}
                   className="civic-input flex-1 min-h-[50px] text-base"
@@ -471,18 +471,27 @@ export default function App() {
                   Kết nối ngay
                 </button>
               </form>
+              <a
+                href="https://dashboard.render.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-sm font-semibold text-civic-navy underline"
+              >
+                <span>Mở bảng điều khiển Render</span>
+                <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              </a>
             </div>
           )}
 
           {backendConnected && shareableConnectedUrl && (
             <div className="mt-3 rounded-xl border border-emerald-500 bg-emerald-50 px-4 py-2.5 text-sm text-emerald-950 flex flex-wrap items-center justify-between gap-2">
-              <span>Link chia sẻ đã gắn sẵn máy chủ kết nối trực tiếp Tổng cục Thuế:</span>
+              <span>Link chia sẻ đã gắn máy chủ tùy chỉnh:</span>
               <button
                 type="button"
                 onClick={() => navigator.clipboard?.writeText(shareableConnectedUrl)}
                 className="font-bold underline"
               >
-                Sao chép link chia sẻ cho bà con
+                Sao chép link
               </button>
             </div>
           )}
@@ -492,8 +501,8 @@ export default function App() {
               Kiểm Tra Tình Trạng Thuế &amp; Xuất Cảnh Cho Kiều Bào
             </h1>
             <p className="mt-2 text-lg text-civic-muted leading-relaxed">
-              Giúp bà con Việt kiều kiểm tra xem tên tiếng Việt, Mã số thuế, CMND cũ hoặc Số Hộ chiếu có nằm trong danh sách
-              <strong> thông báo tạm hoãn hoặc sắp tạm hoãn xuất cảnh do nợ thuế</strong> hay không.
+              Kết nối trực tiếp Cổng Công khai Xuất cảnh của Cục Thuế Việt Nam (<code>www.gdt.gov.vn</code>) để kiểm tra
+              <strong> thông báo tạm hoãn hoặc sắp tạm hoãn xuất cảnh do nợ thuế</strong> bằng CMND 9 số cũ, CCCD, Số Hộ chiếu hoặc Mã số thuế.
             </p>
           </div>
         </div>
@@ -508,26 +517,17 @@ export default function App() {
           captchaSession={captchaSession}
           isCaptchaLoading={isCaptchaLoading}
           onRefreshCaptcha={fetchNewCaptcha}
+          checkWarningPortal={checkWarningPortal}
+          onToggleCheckWarningPortal={setCheckWarningPortal}
           demoMode={demoMode}
           onToggleDemoMode={handleToggleDemoMode}
           demoScenario={demoScenario}
           onChangeDemoScenario={setDemoScenario}
           onSubmitLookup={handleSubmitLookup}
+          onOpenAuthModal={() => setIsAuthModalOpen(true)}
           isSubmitting={isSubmitting}
           formError={formError}
         />
-
-        {backendConnected && !demoMode && (
-          <DirectExitCheckCard
-            apiBase={apiBase}
-            prefilledMst={foundFirstMst}
-            prefilledDocId={formValues.oldId}
-            fullName={formValues.fullName}
-            provinceCode={formValues.provinceCode}
-            initialExitSession={exitCaptchaBundle}
-            onExitResultReady={handleDirectExitResult}
-          />
-        )}
 
         <div ref={resultAnchorRef} className="space-y-4">
           <ResultCard
@@ -554,7 +554,7 @@ export default function App() {
       <footer className="border-t border-paper-border bg-white/80 mt-8">
         <div className="mx-auto max-w-3xl px-4 py-6 sm:px-6 text-base text-civic-muted space-y-2">
           <p>
-            <strong>Lưu ý pháp lý &amp; quyền riêng tư:</strong> Công cụ hỗ trợ kết nối và tra cứu nguồn thông tin công khai từ Tổng cục Thuế Việt Nam (<code>tracuunnt.gdt.gov.vn</code> &amp; <code>www.gdt.gov.vn</code>), không đại diện cho cơ quan nhà nước. Mọi dữ liệu chỉ xử lý tạm thời trên RAM trong một lượt yêu cầu và hủy ngay lập tức.
+            <strong>Lưu ý pháp lý &amp; quyền riêng tư:</strong> Công cụ hỗ trợ kết nối và tra cứu nguồn thông tin công khai từ Cục Thuế Việt Nam (<code>www.gdt.gov.vn</code>), không đại diện cho cơ quan nhà nước. Mọi dữ liệu chỉ xử lý tạm thời trên RAM trong một lượt yêu cầu và hủy ngay lập tức.
           </p>
         </div>
       </footer>
