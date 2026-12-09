@@ -1,0 +1,11 @@
+{
+  "name": "Cổng Tra Cứu Thuế & Xuất Cảnh Cho Kiều Bào",
+  "short_name": "Tra Cứu Thuế VN",
+  "description": "Kiểm tra nhanh Mã số thuế cũ và danh sách công khai tạm hoãn xuất cảnh do nợ thuế tại Việt Nam (Không lưu dữ liệu cá nhân).",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#F7F4EC",
+  "theme_color": "#153969",
+  "lang": "vi-VN",
+  "orientation": "portrait-primary"
+}
