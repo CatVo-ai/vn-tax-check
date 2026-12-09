@@ -282,10 +282,18 @@ async def create_human_captcha_session(demo: bool = False) -> dict:
 
     last_error = ""
     for candidate_url in settings.mst_lookup_urls:
+        # Critical for GDT F5 BIG-IP cluster (4 non-replicated WebSphere nodes):
+        # httpx default keepalive_expiry is 5s, which drops the TCP socket while the human types
+        # the CAPTCHA and causes F5 to route the POST to a different WebSphere node (losing JSESSIONID).
         client = httpx.AsyncClient(
             headers=headers,
             follow_redirects=True,
             timeout=httpx.Timeout(settings.upstream_timeout_seconds),
+            limits=httpx.Limits(
+                max_connections=2,
+                max_keepalive_connections=2,
+                keepalive_expiry=float(settings.captcha_session_ttl_seconds),
+            ),
         )
         try:
             page_resp = await client.get(candidate_url)
@@ -324,6 +332,20 @@ async def create_human_captcha_session(demo: bool = False) -> dict:
 
             b64_img = base64.b64encode(img_resp.content).decode("ascii")
             session_id = uuid.uuid4().hex
+            ping_url = urljoin(resolved_url, "/tcnnt/css/css2.css")
+
+            async def _pin_tcp_loop(c: httpx.AsyncClient, url: str) -> None:
+                try:
+                    for _ in range(int(settings.captcha_session_ttl_seconds // 10)):
+                        await asyncio.sleep(10)
+                        if c.is_closed:
+                            break
+                        await c.head(url, timeout=4.0)
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    pass
+
             live_session = EphemeralCaptchaSession(
                 session_id=session_id,
                 created_at=time.monotonic(),
@@ -332,6 +354,7 @@ async def create_human_captcha_session(demo: bool = False) -> dict:
                 page_url=resolved_url,
                 form_action=form_action,
                 hidden_fields=hidden_fields,
+                keepalive_task=asyncio.create_task(_pin_tcp_loop(client, ping_url)),
             )
             await session_store.register(live_session)
             return {

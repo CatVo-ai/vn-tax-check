@@ -71,7 +71,7 @@ export default function MstFinderCard({
   const cleanedInput = (cmndValue || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '')
   const isPureDigits = /^\d+$/.test(cleanedInput)
   const isPassportFormat = Boolean(cleanedInput && !isPureDigits)
-  const backendNeedsV11Upgrade = !demoMode && (apiVersion === '1.1.0' || apiVersion === '1.3.0' || apiVersion === '1.4.0')
+  const backendNeedsV11Upgrade = !demoMode && ['1.1.0', '1.3.0', '1.4.0', '1.4.1'].includes(apiVersion)
   const backendNeedsV14ForPassport = false
 
   useEffect(() => {
@@ -302,10 +302,10 @@ export default function MstFinderCard({
               className="rounded-xl border-2 border-amber-600 bg-amber-50 p-4 text-amber-950 space-y-2"
             >
               <p className="font-bold text-lg">
-                Đang chờ máy chủ Render cập nhật bản sửa lỗi phiên CAPTCHA (`v1.4.1`)
+                Đang chờ máy chủ Render cập nhật bản giữ phiên TCP WebSphere (`v1.4.2`)
               </p>
               <p className="text-base leading-relaxed">
-                Máy chủ Render hiện đang ở bản <code>{apiVersion}</code>. Bạn vui lòng đợi khoảng 1–2 phút để Render tự động cập nhật lên <code>1.4.1</code> (hoặc vào <strong>dashboard.render.com → vn-tax-check-api → Manual Deploy → Deploy latest commit</strong>), sau đó tải lại trang này.
+                Máy chủ Render hiện đang ở bản <code>{apiVersion}</code>. Bạn vui lòng vào <strong>dashboard.render.com → vn-tax-check-api → Manual Deploy → Deploy latest commit</strong> (khoảng 2 phút) để lên bản <code>1.4.2</code>, sau đó tải lại trang này.
               </p>
             </div>
           ) : (
